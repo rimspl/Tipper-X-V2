@@ -101,6 +101,51 @@ function initSidebar() {
     menuBtn.setAttribute('aria-expanded', 'false');
   };
 
+  const scrollActiveSection = () => {
+    const sectionMap = { analytics: 'tab-analytics', savings: 'tab-savings', inspection: 'tab-inspection', tyres: 'tab-tyres' };
+    const hash = window.location.hash.replace('#', '').toLowerCase() || '';
+    const query = new URLSearchParams(window.location.search);
+    const panelId = sectionMap[hash] || null;
+    const report = query.get('report');
+    if (panelId) {
+      const el = document.getElementById(panelId);
+      if (el && el.classList.contains('active')) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      const activePanel = document.querySelector('.tab-panel.active');
+      if (activePanel) {
+        activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    if (query.get('view') === 'dashboard') {
+      const activePanel = document.querySelector('.tab-panel.active');
+      if (activePanel) {
+        activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    if (report) {
+      const block = document.querySelector(`[data-report="${report}"]`);
+      if (block && (block.style.display === '' || block.style.display === 'block')) {
+        block.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      const activePanel = document.querySelector('.tab-panel.active');
+      if (activePanel) {
+        activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    const activePanel = document.querySelector('.tab-panel.active');
+    if (activePanel) {
+      activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const openSidebar = () => {
     document.body.classList.add('fo-sidebar-open');
     backdrop.hidden = false;
@@ -156,6 +201,7 @@ function initSidebar() {
     link.addEventListener('click', () => {
       setActive(link);
       closeSidebar();
+      setTimeout(scrollActiveSection, 300);
     });
   });
   sidebar.querySelectorAll('a:not([data-fo-nav]):not([data-fo-report])').forEach((link) => {

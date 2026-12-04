@@ -4337,6 +4337,11 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${safeTab}`);
   });
+
+  const activePanel = document.getElementById(`tab-${safeTab}`);
+  if (activePanel) {
+    activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 function applyReportDeepLink() {

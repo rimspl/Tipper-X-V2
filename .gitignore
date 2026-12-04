@@ -17,3 +17,17 @@ upload-*.xlsx
 upload-*.json
 *.bak
 .hosts.bak*
+
+# Local deliverables / archives (never deploy, never commit)
+formulae/
+meetings_regarding_pressure/
+pressure-memo-diagrams/
+exports/
+demo after 14 oct/
+homepage re/
+supabase inspection/
+pre-change-backup-*/
+mails/
+weekly-report/
+tyre cards/
+annex_images/
