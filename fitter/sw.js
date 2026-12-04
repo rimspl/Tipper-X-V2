@@ -1,4 +1,4 @@
-const CACHE = 'dynahaul-fitter-v41';
+const CACHE = 'dynahaul-fitter-v42';
 const ASSETS = [
   './',
   './index.html',

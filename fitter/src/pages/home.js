@@ -51,6 +51,12 @@ const TYRE_FITMENT_INSPECTION_FIELDS = [
   { id: 'remarks', dataKey: 'remarks', icon: 'reason', label: 'Remarks', required: false }
 ];
 
+// Inspection records tread depth and remarks only. It does not capture the
+// fitment-only "Tyre Condition (New/Old)" field, so keep a separate list to
+// avoid requiring a field that the inspection screen never renders.
+const TYRE_INSPECTION_FIELDS = TYRE_FITMENT_INSPECTION_FIELDS
+  .filter((field) => field.dataKey !== 'fitment_type');
+
 const MODULES = [
   {
     id: 'fitment',
@@ -80,7 +86,7 @@ const MODULES = [
     formType: 'tyre_inspection',
     label: 'Inspection',
     icon: 'rtd',
-    fields: TYRE_FITMENT_INSPECTION_FIELDS
+    fields: TYRE_INSPECTION_FIELDS
   },
   {
     id: 'removal',
@@ -114,7 +120,7 @@ const MODULE_SEQUENCE_CONFIG = {
   inspection: {
     initialKeys: ['vehicle_no', 'meter_reading'],
     fixedKeys: ['vehicle_no', 'meter_reading'],
-    dynamicKeys: ['position_code', 'tyre_serial', 'fitment_type', 'make', 'model', 'size', 'rtd1', 'rtd2'],
+    dynamicKeys: ['position_code', 'tyre_serial', 'make', 'model', 'size', 'rtd1', 'rtd2'],
     optionalDynamicKeys: ['remarks']
   },
   pressure: {
@@ -336,8 +342,14 @@ async function handlePanelSecondaryAction() {
   const sequenceReady = Boolean(sequence?.layoutReady);
   const viewStage = String(sequence?.viewStage || (sequenceReady ? 'layout' : 'setup'));
 
-  if (!sequenceReady || viewStage === 'setup' || viewStage === 'layout') {
+  if (!sequenceReady || viewStage === 'setup') {
     closeModulePanel();
+    return;
+  }
+
+  if (viewStage === 'layout') {
+    resetSequenceToSetup(module, draft);
+    renderActiveModuleFields();
     return;
   }
 
@@ -679,7 +691,15 @@ function openModulePanel(moduleId) {
   const flow = ensureDraftFlow(draft);
 
   if (isPagedModule(module.id)) {
-    ensurePositionSequence(module, draft, { forceLoad: true });
+    const sequence = ensurePositionSequence(module, draft, { forceLoad: true });
+    const positions = Array.isArray(sequence?.positions) ? sequence.positions : [];
+    const doneCount = positions.filter((position) => Boolean(sequence?.saved?.[position])).length;
+
+    // A finished truck run should reopen at setup for the next truck instead
+    // of resuming the completed layout.
+    if (sequence?.layoutReady && positions.length > 0 && doneCount >= positions.length) {
+      resetSequenceToSetup(module, draft);
+    }
   }
 
   elements.panelIcon.innerHTML = getModuleIconMarkup(module.icon, `${module.label} icon`);
@@ -1805,7 +1825,12 @@ async function saveActiveModule({ sync }) {
     persistSequenceDraft(module, draft);
   }
 
-  const missingValues = module.fields
+  // Validate only the fields the current stage actually renders (plus the
+  // flow-provided fixed keys). This prevents a hidden required field from
+  // blocking submission on the paged modules.
+  const validationFields = getStageScopedFields(module, draft);
+
+  const missingValues = validationFields
     .filter((field) => field.required !== false)
     .filter((field) => !hasValue(draft.values[field.dataKey]));
 
@@ -1826,7 +1851,7 @@ async function saveActiveModule({ sync }) {
 
   // Relaxed RTD check for old tyres to allow manual overrides
 
-  const missingCaptures = module.fields
+  const missingCaptures = validationFields
     .filter((field) => field.required !== false)
     .filter((field) => isCaptureRequiredForField(module, field, draft))
     .filter((field) => !draft.captures[field.id]);
@@ -2191,6 +2216,45 @@ function ensurePositionSequence(module, draft, options = {}) {
   return flow.sequence;
 }
 
+function resetSequenceToSetup(module, draft) {
+  if (!isPagedModule(module.id)) {
+    return;
+  }
+
+  const sequence = ensurePositionSequence(module, draft);
+  if (!sequence) {
+    return;
+  }
+
+  const config = getModuleSequenceConfig(module.id);
+  const fixedValues = {};
+  for (const dataKey of (config?.fixedKeys || [])) {
+    const value = normalizeFieldValue(dataKey, draft.values[dataKey]);
+    if (hasValue(value)) {
+      fixedValues[dataKey] = value;
+    }
+  }
+
+  // Clear the current truck run but keep the truck/odometer values so the
+  // setup page is prefilled and the user can edit them before continuing.
+  sequence.pages = {};
+  sequence.common = createEmptySequenceSlot();
+  Object.assign(sequence.common.values, fixedValues);
+  sequence.saved = {};
+  sequence.verified = {};
+  sequence.serverTyres = {};
+  sequence.serverTyreMeta = {};
+  sequence.dialog = null;
+  sequence.prompt = null;
+  sequence.targetPsi = null;
+  sequence.vehicleId = null;
+  sequence.setupKey = null;
+  sequence.layoutReady = false;
+  sequence.viewStage = 'setup';
+
+  loadSequenceDraft(module, draft);
+}
+
 function persistFieldState(target, field, value, draft) {
   if (!field) return;
   if (hasValue(value)) {
@@ -2452,6 +2516,38 @@ function resolveVisibleFields({ module, draft, sequenceState, isFitmentIntroStag
   }
 
   return module.fields;
+}
+
+function getStageScopedFields(module, draft) {
+  if (!isPagedModule(module.id)) {
+    return module.fields;
+  }
+
+  const sequence = ensurePositionSequence(module, draft);
+  const sequenceReady = Boolean(sequence?.layoutReady);
+  const config = getModuleSequenceConfig(module.id);
+  const visible = resolveVisibleFields({
+    module,
+    draft,
+    sequenceState: sequence,
+    isFitmentIntroStage: false,
+    sequenceReady
+  });
+
+  const allowedIds = new Set(visible.map((field) => field.id));
+  const alwaysScoped = [...(config?.fixedKeys || [])];
+  if (sequenceReady) {
+    alwaysScoped.push('position_code', 'tyre_serial');
+  }
+
+  for (const dataKey of alwaysScoped) {
+    const field = getFieldByDataKey(module, dataKey);
+    if (field) {
+      allowedIds.add(field.id);
+    }
+  }
+
+  return module.fields.filter((field) => allowedIds.has(field.id));
 }
 
 function isFieldLocked({ module, field, draft, sequenceState, isFitmentIntroStage, sequenceReady }) {
@@ -3284,7 +3380,7 @@ function updateModuleActionButtons(module, draft) {
   }
 
   if (viewStage === 'layout') {
-    elements.saveOfflineBtn.textContent = 'Exit';
+    elements.saveOfflineBtn.textContent = 'Change truck';
     elements.saveSyncBtn.textContent = 'Select Tyre';
     elements.saveOfflineBtn.disabled = Boolean(state.isSaving);
     elements.saveSyncBtn.disabled = true;
