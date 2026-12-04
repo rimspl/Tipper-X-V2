@@ -19,3 +19,21 @@ updates.md
 *.zip
 *.exe
 uploads/
+
+# Large local deliverables (not part of the app runtime)
+formulae/
+meetings_regarding_pressure/
+pressure-memo-diagrams/
+exports/
+demo after 14 oct/
+homepage re/
+supabase inspection/
+pre-change-backup-*/
+mails/
+weekly-report/
+tyre cards/
+annex_images/
+blueprint/
+testing/
+*.pptx
+*.pdf
