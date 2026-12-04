@@ -3357,10 +3357,11 @@ function renderDefectTrend() {
   const tbody = elements.defectTrendBody;
   if (!tbody) return;
 
-  let rows = state.defectTrend;
-  if (!rows || rows.length <= 1) {
-    rows = buildDefectTrendFromInspections();
-  }
+  const viewRows = state.defectTrend || [];
+  const hasWindowColumns = viewRows.length > 0
+    && Object.prototype.hasOwnProperty.call(viewRows[0], 'defect_count_window');
+  let rows = hasWindowColumns ? viewRows : buildDefectTrendFromInspections();
+  if (!rows || rows.length === 0) rows = viewRows;
   if (!rows || rows.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No defect events in the analytics window.</td></tr>';
     return;
@@ -3432,10 +3433,11 @@ function renderRemovalReasons() {
   const tbody = elements.removalReasonsBody;
   if (!tbody) return;
 
-  let rows = state.removalReasons;
-  if (!rows || rows.length <= 1) {
-    rows = buildRemovalReasonsFromTyres();
-  }
+  const viewRows = state.removalReasons || [];
+  const hasWindowMonths = viewRows.length > 0
+    && Object.prototype.hasOwnProperty.call(viewRows[0], 'window_months');
+  let rows = hasWindowMonths ? viewRows : buildRemovalReasonsFromTyres();
+  if (!rows || rows.length === 0) rows = viewRows;
   if (!rows || rows.length === 0) {
     tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">No removals recorded in the analytics window.</td></tr>';
     return;
