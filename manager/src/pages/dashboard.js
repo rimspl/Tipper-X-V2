@@ -834,6 +834,9 @@ function renderPressureHeatmap() {
     const serial = String(ev.tyre_serial || ev.tyre_no || ev.tyre_id || ev.tyreId || '').trim().toUpperCase();
     const psi = ev.found_psi ?? ev.psi_found ?? ev.corrected_psi ?? ev.psi_corrected;
     if (!serial || psi == null || psi === '' || psi === '-') continue;
+    // Blank imports store PSI 0. They must not overwrite a real older reading
+    // or the heatmap shows a fleet of flat tyres.
+    if (!(Number(psi) > 0)) continue;
     const ms = Number(ev.checked_at_ms || 0) || Date.parse(ev.checked_date || ev.date || '') || 0;
     const existing = latestBySerial[serial];
     if (!existing || ms > existing.ms) {
@@ -3311,11 +3314,53 @@ function renderTyreAgeDistribution() {
 /* ═══════════════════════════════════════════════════════════
    NEW: Defect Trend by Position (C7)
    ═══════════════════════════════════════════════════════════ */
+
+// The SQL view (migration 021) is the source of truth. These client-side
+// builders only run while the old 90-day view is still deployed, so the table
+// shows a usable trend instead of a single row.
+function buildDefectTrendFromInspections() {
+  const basePsi = Number(state.targets?.pressureBasePsi || 120) || 120;
+  const threshold = basePsi * 0.85;
+  const sinceMs = Date.now() - 180 * 86400000;
+  const groups = new Map();
+
+  for (const row of state.inspectionRecords || []) {
+    const type = String(row.activity_type || 'INSPECTION').toUpperCase();
+    if (type !== 'INSPECTION' && type !== 'PRESSURE_CHECK') continue;
+
+    const ms = Number.isFinite(row._activity_at_ms)
+      ? row._activity_at_ms
+      : new Date(row.date || row.activity_date).getTime();
+    if (!Number.isFinite(ms) || ms < sinceMs) continue;
+
+    const vehicle = row.truck || row.vehicle_no || '-';
+    const position = row.position || '—';
+    const key = `${vehicle}|${position}`;
+    if (!groups.has(key)) {
+      groups.set(key, { vehicle_no: vehicle, position_code: position, defect_count_window: 0, total_events_window: 0 });
+    }
+    const bucket = groups.get(key);
+    bucket.total_events_window += 1;
+
+    const psi = Number(row.psi_corrected_merged ?? row.psi_corrected ?? row.psi_found ?? row.psi);
+    if (Number.isFinite(psi) && psi > 0 && psi < threshold) {
+      bucket.defect_count_window += 1;
+    }
+  }
+
+  return Array.from(groups.values())
+    .sort((a, b) => b.defect_count_window - a.defect_count_window || b.total_events_window - a.total_events_window)
+    .slice(0, 50);
+}
+
 function renderDefectTrend() {
   const tbody = elements.defectTrendBody;
   if (!tbody) return;
 
-  const rows = state.defectTrend;
+  let rows = state.defectTrend;
+  if (!rows || rows.length <= 1) {
+    rows = buildDefectTrendFromInspections();
+  }
   if (!rows || rows.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No defect events in the analytics window.</td></tr>';
     return;
@@ -3340,11 +3385,57 @@ function renderDefectTrend() {
 /* ═══════════════════════════════════════════════════════════
    NEW: Removal Reasons Pie (C8)
    ═══════════════════════════════════════════════════════════ */
+function normalizeRemovalReason(reason, disposition = '') {
+  const text = String(reason || '').trim();
+  const low = text.toLowerCase();
+
+  if (low.includes('burst')) return 'Burst';
+  if (low.includes('cut')) return 'Cut';
+  if (low.includes('impact')) return 'Impact Damage';
+  if (low.includes('uneven')) return 'Uneven Wear';
+  if (low.includes('wear')) return 'Normal Wear';
+  if (low.includes('repair')) return 'For Repair';
+  if (low.includes('spare')) return 'Spare';
+  if (low.includes('running')) return 'Running';
+  if (low.includes('zambia') || low.includes('shift') || low.includes('transfer')) return 'Transferred';
+  if (text) return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+
+  const disp = String(disposition || '').toLowerCase();
+  if (disp.includes('scrap')) return 'Scrap (reason not recorded)';
+  if (disp.includes('spare')) return 'Spare';
+  if (disp.includes('repair')) return 'For Repair';
+  if (disp.includes('running')) return 'Running';
+  return 'Not specified';
+}
+
+function buildRemovalReasonsFromTyres() {
+  const sinceMs = Date.now() - 365 * 86400000;
+  const counts = new Map();
+
+  for (const row of state.tyreRecords || []) {
+    const dateValue = row.removal_date;
+    if (!dateValue || dateValue === '-') continue;
+    const ms = new Date(dateValue).getTime();
+    if (!Number.isFinite(ms) || ms < sinceMs) continue;
+
+    const reason = normalizeRemovalReason(row.removal_reason, row.disposition);
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+  }
+
+  const total = Array.from(counts.values()).reduce((sum, count) => sum + count, 0);
+  return Array.from(counts.entries())
+    .map(([reason, count]) => ({ reason, count, pct: total > 0 ? Number((count / total * 100).toFixed(1)) : 0 }))
+    .sort((a, b) => b.count - a.count);
+}
+
 function renderRemovalReasons() {
   const tbody = elements.removalReasonsBody;
   if (!tbody) return;
 
-  const rows = state.removalReasons;
+  let rows = state.removalReasons;
+  if (!rows || rows.length <= 1) {
+    rows = buildRemovalReasonsFromTyres();
+  }
   if (!rows || rows.length === 0) {
     tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">No removals recorded in the analytics window.</td></tr>';
     return;
