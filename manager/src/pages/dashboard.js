@@ -662,7 +662,19 @@ function applyManagerDataset(dataset) {
     };
   });
   const excelMap = new Map(excelTyreRecords.map((r) => [normalize(r.tyre_no), r]));
-  const merged = [...excelTyreRecords];
+  const datasetMap = new Map();
+  for (const r of dataset.tyreRecords || []) {
+    const norm = normalize(r.tyre_no);
+    if (norm && norm !== '-') datasetMap.set(norm, r);
+  }
+
+  // The database view is authoritative. The bundled Excel cards are only a
+  // fallback for tyres the view does not know about — they have no removal
+  // date or reason, so letting them override a DB row blanks the scrap charts.
+  const merged = excelTyreRecords.map((excelRow) => {
+    const dbRow = datasetMap.get(normalize(excelRow.tyre_no));
+    return dbRow ? { ...excelRow, ...dbRow } : excelRow;
+  });
   for (const r of dataset.tyreRecords || []) {
     const norm = normalize(r.tyre_no);
     if (!norm || norm === '-' || excelMap.has(norm)) continue;
@@ -3198,13 +3210,13 @@ function renderFleetHealthScore() {
   const container = elements.fleetHealthScore;
   if (!container) return;
 
-  const hs = state.fleetHealth;
-  if (!hs || hs.health_score === null) {
+  const hs = Array.isArray(state.fleetHealth) ? state.fleetHealth[0] : state.fleetHealth;
+  if (!hs || Number(hs.health_score) === null || Number(hs.health_score) === undefined) {
     container.innerHTML = '<div class="health-score-empty"><p class="hint">Fleet health data being computed. Check back after more inspection data is collected.</p></div>';
     return;
   }
 
-  const score = Math.round(hs.health_score);
+  const score = Math.round(Number(hs.health_score));
   const gaugeEl = elements.fleetHealthGauge;
   if (gaugeEl) {
     const color = score >= 70 ? 'var(--ok)' : score >= 40 ? 'var(--warn)' : 'var(--danger)';
