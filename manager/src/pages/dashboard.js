@@ -220,6 +220,7 @@ const elements = {
   analyticsPressureTableBody: document.getElementById('analyticsPressureTableBody'),
   exportAnalyticsLifeXls: document.getElementById('exportAnalyticsLifeXls'),
   exportAnalyticsRubberXls: document.getElementById('exportAnalyticsRubberXls'),
+  exportAnalyticsRubberChartXls: document.getElementById('exportAnalyticsRubberChartXls'),
   exportAnalyticsBrandXls: document.getElementById('exportAnalyticsBrandXls'),
   exportAnalyticsPressureDailyXls: document.getElementById('exportAnalyticsPressureDailyXls'),
   exportSavingsXls: document.getElementById('exportSavingsXls'),
@@ -369,6 +370,7 @@ function bindEvents() {
 
   elements.exportAnalyticsLifeXls?.addEventListener('click', exportAnalyticsLifeExcel);
   elements.exportAnalyticsRubberXls?.addEventListener('click', exportAnalyticsRubberExcel);
+  elements.exportAnalyticsRubberChartXls?.addEventListener('click', exportAnalyticsRubberExcel);
   elements.exportAnalyticsBrandXls?.addEventListener('click', exportAnalyticsBrandExcel);
   elements.exportAnalyticsPressureDailyXls?.addEventListener('click', exportAnalyticsPressureDailyExcel);
   elements.analyticsLifePrev?.addEventListener('click', () => {
@@ -579,6 +581,11 @@ async function loadCoreData() {
     state.defectTrend = defect;
     state.removalReasons = removal;
     if (hs) state.dataErrors.health = false;
+    // These views resolve after the first paint; refresh the cards/tables so
+    // Fleet Health does not stay stuck on "being computed".
+    renderFleetHealthScore();
+    renderDefectTrend();
+    renderRemovalReasons();
     renderHomepageOverview(state);
   });
 
@@ -757,11 +764,13 @@ function renderPressureFuelCost() {
   for (const row of fuelRows) {
     const month = (row.date || row.entry_date || '').slice(0, 7);
     if (!month) continue;
-    if (!monthly[month]) monthly[month] = { targetCost: 0, actualCost: 0 };
+    if (!monthly[month]) monthly[month] = { targetCost: 0, actualCost: 0, km: 0, liters: 0 };
     const km = Number(row.total_kms) || 0;
     const liters = Number(row.total_fuel_consumed) || 0;
     monthly[month].actualCost += liters * fuelPrice;
     monthly[month].targetCost += targetKmpl > 0 ? (km / targetKmpl) * fuelPrice : 0;
+    monthly[month].km += km;
+    monthly[month].liters += liters;
   }
   const labels = Object.keys(monthly).sort().slice(-12);
   const targetData = labels.map(m => Math.round(monthly[m].targetCost));
@@ -780,7 +789,32 @@ function renderPressureFuelCost() {
     options: {
       responsive: true, maintainAspectRatio: false,
       scales: { x: { stacked: false }, y: { beginAtZero: true, ticks: { callback: v => '₹' + v.toLocaleString() } } },
-      plugins: { legend: { position: 'top' } }
+      plugins: {
+        legend: { position: 'top' },
+        title: {
+          display: true,
+          text: `Target cost = km driven ÷ ${targetKmpl} km/L × ₹${fuelPrice}/L. A jump between months means the km base changed, not the target.`,
+          color: '#94a3b8',
+          font: { size: 11, weight: '500' },
+          padding: { bottom: 10 }
+        },
+        tooltip: {
+          callbacks: {
+            afterBody(context) {
+              const month = context[0]?.label;
+              const row = monthly[month];
+              if (!row) return '';
+              const kmpl = row.liters > 0 ? row.km / row.liters : 0;
+              return [
+                `Distance: ${formatWholeNumber(row.km)} km`,
+                `Fuel used: ${formatWholeNumber(row.liters)} L`,
+                `Actual: ${kmpl > 0 ? kmpl.toFixed(2) : '-'} km/L`,
+                `Target: ${targetKmpl} km/L`
+              ];
+            }
+          }
+        }
+      }
     }
   });
 }
@@ -1832,11 +1866,110 @@ function getAnalyticsPressureRows(showDailyPressure) {
    CHART INFRASTRUCTURE — Ported from V1
    ═══════════════════════════════════════════════════════════ */
 
+let valueLabelsRegistered = false;
+
+function registerValueLabelsPlugin() {
+  if (valueLabelsRegistered || typeof Chart === 'undefined') return;
+
+  Chart.register({
+    id: 'valueLabels',
+    afterDatasetsDraw(chart) {
+      const options = chart.options?.plugins?.valueLabels;
+      // Opt-in only: without an explicit `display: true` the plugin must stay
+      // out of the way, otherwise every bar chart in the dashboard gets labels.
+      if (!options || options.display !== true) return;
+
+      const ctx = chart.ctx;
+      const font = options.font || { size: 11, weight: '600' };
+      const family = Chart.defaults.font?.family || 'sans-serif';
+      ctx.save();
+      ctx.font = `${font.weight || '600'} ${font.size || 11}px ${family}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+
+      const drawLabel = (text, x, y, color) => {
+        if (!text) return;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = options.outlineColor || 'rgba(15, 23, 42, 0.72)';
+        ctx.strokeText(text, x, y);
+        ctx.fillStyle = color || options.color || '#f8fafc';
+        ctx.fillText(text, x, y);
+      };
+
+      chart.data.datasets.forEach((dataset, datasetIndex) => {
+        if (dataset.type === 'line' || dataset.type === 'scatter') return;
+        if (Array.isArray(options.includeDatasets) && !options.includeDatasets.includes(datasetIndex)) return;
+        const meta = chart.getDatasetMeta(datasetIndex);
+        if (!meta || meta.hidden) return;
+
+        meta.data.forEach((element, index) => {
+          const raw = dataset.data?.[index];
+          const value = raw && typeof raw === 'object' ? raw.y : raw;
+          const numeric = Number(value);
+          if (!Number.isFinite(numeric)) return;
+          if (options.skipZero !== false && numeric === 0) return;
+
+          const top = Number(element.y);
+          const base = Number(element.base);
+          if (!Number.isFinite(top) || !Number.isFinite(base)) return;
+          if (Math.abs(base - top) < (options.minHeight ?? 12)) return;
+
+          const text = options.formatter
+            ? options.formatter(numeric, { dataset, datasetIndex, index })
+            : String(Math.round(numeric));
+          drawLabel(text, element.x, (top + base) / 2);
+        });
+      });
+
+      if (options.totals) {
+        const totals = [];
+        const topByIndex = [];
+        chart.data.datasets.forEach((dataset, datasetIndex) => {
+          if (dataset.type === 'line' || dataset.type === 'scatter') return;
+          const meta = chart.getDatasetMeta(datasetIndex);
+          if (!meta || meta.hidden) return;
+          meta.data.forEach((element, index) => {
+            const raw = dataset.data?.[index];
+            const value = raw && typeof raw === 'object' ? raw.y : raw;
+            const numeric = Number(value);
+            if (!Number.isFinite(numeric)) return;
+            totals[index] = (totals[index] || 0) + numeric;
+            topByIndex[index] = Number.isFinite(topByIndex[index])
+              ? Math.min(topByIndex[index], Number(element.y))
+              : Number(element.y);
+          });
+        });
+
+        totals.forEach((total, index) => {
+          if (!Number.isFinite(total) || total === 0) return;
+          const element = chart.getDatasetMeta(0)?.data?.[index];
+          if (!element) return;
+          const text = options.totalFormatter
+            ? options.totalFormatter(total, index)
+            : `Total ${Math.round(total)}`;
+          drawLabel(
+            text,
+            element.x,
+            Math.max(12, (topByIndex[index] ?? element.y) - 10),
+            options.totalColor || '#e2e8f0'
+          );
+        });
+      }
+
+      ctx.restore();
+    }
+  });
+
+  valueLabelsRegistered = true;
+}
+
 function configureChartDefaults() {
   if (typeof Chart === 'undefined') return;
   Chart.defaults.color = '#94a3b8';
   Chart.defaults.borderColor = '#2d3748';
   Chart.defaults.font.family = 'Work Sans, sans-serif';
+  registerValueLabelsPlugin();
 }
 
 function baseChartOptions({ stackedX = false, stackedY = false, yTitle = '', xTitle = '', yMax = null } = {}) {
@@ -1992,8 +2125,16 @@ function getTyreLifeDataRows() {
     .sort((a, b) => Number(a.variance || 0) - Number(b.variance || 0));
 }
 
+// Scrap charts must count every removal in the window, including tyres whose
+// life was never recorded. Filtering on life > 0 silently hides them.
+function getScrapLifeRows() {
+  return [...(state.analytics?.sectionA || [])]
+    .filter((row) => row.removal_date && row.removal_date !== '-')
+    .sort((a, b) => String(a.removal_date).localeCompare(String(b.removal_date)));
+}
+
 function getRubberDataRows() {
-  const lifeMap = new Map(getTyreLifeDataRows().map((row) => [normalize(row.tyre_no), row]));
+  const lifeMap = new Map((state.analytics?.sectionA || []).map((row) => [normalize(row.tyre_no), row]));
   return [...(state.analytics?.sectionB || [])]
     .map((row) => ({
       ...row,
@@ -2061,7 +2202,7 @@ function getRunningTyrePerformanceRows() {
 function getTyreLifeScrapMonthlyRows() {
   const map = new Map();
   filterRowsByGraphWindow(
-    getTyreLifeDataRows().filter((row) => row.removal_date && row.removal_date !== '-'),
+    getScrapLifeRows(),
     (row) => row.removal_date
   )
     .forEach((row) => {
@@ -2181,25 +2322,30 @@ function getRubberPotentialDataset() {
 
 function getBrandScrapRows() {
   const groups = new Map();
-  filterRowsByGraphWindow(
-    getTyreLifeDataRows().filter((row) => row.removal_date && row.removal_date !== '-'),
-    (row) => row.removal_date
-  )
+  filterRowsByGraphWindow(getScrapLifeRows(), (row) => row.removal_date)
     .forEach((row) => {
       const brand = row.brand || 'Unknown';
       if (!groups.has(brand)) {
-        groups.set(brand, { brand, count: 0, totalLife: 0 });
+        groups.set(brand, { brand, count: 0, recordedCount: 0, totalLife: 0 });
       }
       const bucket = groups.get(brand);
       bucket.count += 1;
-      bucket.totalLife += Number(row.actual_life || 0);
+      const life = Number(row.actual_life || 0);
+      if (life > 0) {
+        bucket.recordedCount += 1;
+        bucket.totalLife += life;
+      }
     });
 
   return Array.from(groups.values())
     .map((row) => ({
       brand: row.brand,
       scrapCount: row.count,
-      avgLife: row.count > 0 ? row.totalLife / row.count : 0,
+      recordedCount: row.recordedCount,
+      missingLifeCount: row.count - row.recordedCount,
+      // Average is over tyres with a recorded life; unrecorded removals are
+      // surfaced separately instead of being counted as zero.
+      avgLife: row.recordedCount > 0 ? row.totalLife / row.recordedCount : 0,
       targetLife: Number(state.targets.targetTyreLife || 0)
     }))
     .sort((a, b) => a.brand.localeCompare(b.brand));
@@ -2268,7 +2414,9 @@ function getPressureIncidentRows() {
     const date = formatDateOnly(row.checked_date || row.metric_date || row.activity_date);
     if (!date || date === '-') return;
     const foundPsi = Number(row.found_psi ?? row.psi_found ?? row.corrected_psi ?? row.psi_corrected);
-    if (!Number.isFinite(foundPsi)) return;
+    // PSI 0 means "not captured" in some imported rows; it is not a real
+    // pressure reading and must not create an under-inflation incident.
+    if (!Number.isFinite(foundPsi) || foundPsi <= 0) return;
 
     const tyreKey = normalize(row.tyre_serial || row.tyre_no || row.id);
     if (!tyreKey) return;
@@ -2346,15 +2494,16 @@ function getPressureWearRows() {
 }
 
 function getTyreLifeScrapOverviewStats() {
-  const scrapped = filterRowsByGraphWindow(
-    getTyreLifeDataRows().filter((row) => row.removal_date && row.removal_date !== '-'),
-    (row) => row.removal_date
-  );
+  // Count every removal in the window, but average only tyres with a recorded
+  // life so a missing life is not treated as a zero-km tyre.
+  const scrapped = filterRowsByGraphWindow(getScrapLifeRows(), (row) => row.removal_date);
+  const withLife = scrapped.filter((row) => Number(row.actual_life || 0) > 0);
 
   return {
     totalScrapped: scrapped.length,
-    avgScrapLife: scrapped.length > 0
-      ? avg(scrapped.map((row) => Number(row.actual_life || 0)))
+    recordedLifeCount: withLife.length,
+    avgScrapLife: withLife.length > 0
+      ? avg(withLife.map((row) => Number(row.actual_life || 0)))
       : 0
   };
 }
@@ -2376,14 +2525,6 @@ function renderTyreLifeScrapChart() {
       labels: rows.map((row) => row.label),
       datasets: [
         {
-          label: 'Total Tyres Scrapped',
-          data: rows.map((row) => row.total),
-          backgroundColor: 'rgba(59, 130, 246, 0.24)',
-          borderColor: '#3b82f6',
-          borderWidth: 1,
-          stack: 'total'
-        },
-        {
           label: 'Above Target',
           data: rows.map((row) => row.aboveTarget),
           backgroundColor: 'rgba(16, 185, 129, 0.75)',
@@ -2401,11 +2542,36 @@ function renderTyreLifeScrapChart() {
         }
       ]
     },
-    options: baseChartOptions({
-      stackedX: false,
-      stackedY: true,
-      yTitle: 'Number of Tyres Scrapped'
-    })
+    options: {
+      ...baseChartOptions({
+        stackedX: false,
+        stackedY: true,
+        yTitle: 'Number of Tyres Scrapped'
+      }),
+      plugins: {
+        legend: { position: 'top' },
+        valueLabels: {
+          display: true,
+          totals: true,
+          minHeight: 10,
+          formatter: (value) => String(Math.round(value)),
+          totalFormatter: (total) => `${Math.round(total)} removed`
+        },
+        tooltip: {
+          callbacks: {
+            title(context) {
+              const row = rows[context[0]?.dataIndex ?? -1];
+              return row ? row.label : (context[0]?.label || '');
+            },
+            afterBody(context) {
+              const row = rows[context[0]?.dataIndex ?? -1];
+              if (!row) return '';
+              return `Total removed: ${formatWholeNumber(row.total)}`;
+            }
+          }
+        }
+      }
+    }
   });
 }
 
@@ -2439,11 +2605,35 @@ function renderRunningStatusChart() {
         }
       ]
     },
-    options: baseChartOptions({
-      stackedX: true,
-      stackedY: true,
-      yTitle: 'Number of Active Tyres'
-    })
+    options: {
+      ...baseChartOptions({
+        stackedX: true,
+        stackedY: true,
+        yTitle: 'Number of Active Tyres'
+      }),
+      plugins: {
+        legend: { position: 'top' },
+        valueLabels: {
+          display: true,
+          totals: true,
+          minHeight: 10,
+          formatter: (value) => String(Math.round(value)),
+          totalFormatter: (total) => `${Math.round(total)} tyres`
+        },
+        tooltip: {
+          callbacks: {
+            title(context) {
+              return `Life used: ${context[0]?.label || ''}`;
+            },
+            afterBody(context) {
+              const row = rows[context[0]?.dataIndex ?? -1];
+              if (!row) return '';
+              return `Total active tyres: ${formatWholeNumber(row.good + row.fast)}`;
+            }
+          }
+        }
+      }
+    }
   });
 }
 
@@ -2504,12 +2694,22 @@ function renderRubberMonthlyChart() {
         }
       ]
     },
-    options: baseChartOptions({
-      stackedX: true,
-      stackedY: true,
-      yMax: 100,
-      yTitle: 'Average Percentage'
-    })
+    options: {
+      ...baseChartOptions({
+        stackedX: true,
+        stackedY: true,
+        yMax: 100,
+        yTitle: 'Average Percentage'
+      }),
+      plugins: {
+        legend: { position: 'top' },
+        valueLabels: {
+          display: true,
+          minHeight: 12,
+          formatter: (value) => `${Math.round(value)}%`
+        }
+      }
+    }
   });
 }
 
@@ -2628,6 +2828,11 @@ function renderBrandScrapChart() {
             }
           }
         },
+        valueLabels: {
+          display: true,
+          minHeight: 14,
+          formatter: (value) => formatWholeNumber(value)
+        },
         tooltip: {
           displayColors: false,
           padding: 12,
@@ -2645,7 +2850,7 @@ function renderBrandScrapChart() {
             title(context) {
               const row = rows[context[0]?.dataIndex ?? -1];
               if (!row) return context[0]?.label || 'Brand';
-              return `${row.brand} | Scrap: ${formatWholeNumber(row.scrapCount)}`;
+              return `${row.brand} | Scrap: ${formatWholeNumber(row.scrapCount)} (${formatWholeNumber(row.recordedCount)} with life)`;
             },
             label(context) {
               if (context.datasetIndex !== 0) return null;
@@ -2702,6 +2907,11 @@ function renderBrandRunningChart() {
         legend: {
           position: 'top'
         },
+        valueLabels: {
+          display: true,
+          minHeight: 12,
+          formatter: (value) => (value > 0 ? `${Math.round(value)}%` : '')
+        },
         tooltip: {
           callbacks: {
             label(context) {
@@ -2733,6 +2943,8 @@ function renderBrandScrapSummary(rows) {
     return;
   }
 
+  const missingTotal = rows.reduce((sum, row) => sum + Number(row.missingLifeCount || 0), 0);
+
   container.innerHTML = `
     <div class="chart-summary-title">Scrap Count and Avg Life by Brand</div>
     <div class="chart-summary-table-wrap">
@@ -2741,6 +2953,7 @@ function renderBrandScrapSummary(rows) {
           <tr>
             <th>Brand</th>
             <th>Scrap Tyres</th>
+            <th>With Life Recorded</th>
             <th>Avg Life Achieved</th>
           </tr>
         </thead>
@@ -2749,12 +2962,16 @@ function renderBrandScrapSummary(rows) {
             <tr>
               <td>${escapeHtml(row.brand)}</td>
               <td>${escapeHtml(formatWholeNumber(row.scrapCount))}</td>
+              <td>${escapeHtml(formatWholeNumber(row.recordedCount))}</td>
               <td>${escapeHtml(formatWholeNumber(row.avgLife))}</td>
             </tr>
           `).join('')}
         </tbody>
       </table>
     </div>
+    ${missingTotal > 0
+      ? `<p class="chart-note">Average life is calculated only from tyres with a recorded life. ${escapeHtml(formatWholeNumber(missingTotal))} removed tyre(s) in this window have no recorded life and are shown in the Below Target segment.</p>`
+      : ''}
   `;
 }
 
@@ -3100,17 +3317,21 @@ function renderDefectTrend() {
 
   const rows = state.defectTrend;
   if (!rows || rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No defect data in the last 90 days.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No defect events in the analytics window.</td></tr>';
     return;
   }
 
   tbody.innerHTML = rows.map(r => {
-    const ratio = r.total_events_90d > 0 ? (r.defect_count_90d / r.total_events_90d * 100).toFixed(0) : 0;
+    // Migration 021 renames the columns to *_window; keep the 90d names as a
+    // fallback so the table still works before the migration is applied.
+    const defects = Number(r.defect_count_window ?? r.defect_count_90d ?? 0);
+    const total = Number(r.total_events_window ?? r.total_events_90d ?? 0);
+    const ratio = total > 0 ? (defects / total * 100).toFixed(0) : 0;
     return `<tr>
       <td>${r.vehicle_no}</td>
       <td>${r.position_code || '—'}</td>
-      <td>${r.defect_count_90d}</td>
-      <td>${r.total_events_90d}</td>
+      <td>${defects}</td>
+      <td>${total}</td>
       <td><span class="pct-badge ${ratio > 50 ? 'pct-high' : ratio > 20 ? 'pct-mid' : 'pct-low'}">${ratio}%</span></td>
     </tr>`;
   }).join('');
@@ -3125,7 +3346,7 @@ function renderRemovalReasons() {
 
   const rows = state.removalReasons;
   if (!rows || rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">No removal data recorded.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">No removals recorded in the analytics window.</td></tr>';
     return;
   }
 

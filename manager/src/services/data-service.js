@@ -888,9 +888,9 @@ async function fetchFastManagerDataset({ supabase, siteId, email }) {
   let tyreRecords;
   let inspectionRecords;
   let pressureEvents;
+  const client = supabase || getSupabaseClient();
 
   if (!tyreRecords) {
-    const client = supabase || getSupabaseClient();
     [tyreRecords, inspectionRecords, pressureEvents] = await Promise.all([
       fetchAllViewRows(client, 'v_manager_tyre_records', siteId),
       fetchAllViewRows(client, 'v_manager_inspection_records', siteId),
@@ -911,6 +911,22 @@ async function fetchFastManagerDataset({ supabase, siteId, email }) {
     initial_rtd_derived: numberOrNull(row.initial_rtd1) ?? numberOrNull(row.latest_rtd1),
     latest_rtd_derived: null
   }));
+
+  // The view's life_achieved is the cached SUM over the activity ledger, so
+  // duplicated removal rows inflate it. Recompute from de-duplicated removals.
+  try {
+    const removalLifeById = await fetchRemovalLifeByTyreId(client, mappedTyres.map((tyre) => tyre.id));
+    for (const tyre of mappedTyres) {
+      // Running tyres also have an open run that the removal ledger cannot
+      // see yet, so keep their cached life and only correct completed tyres.
+      const isRunning = String(tyre.status || '').toLowerCase() === 'running';
+      if (!isRunning && removalLifeById.has(tyre.id)) {
+        tyre.deduped_life = removalLifeById.get(tyre.id);
+      }
+    }
+  } catch (error) {
+    console.warn('Removal life de-duplication unavailable; using cached life:', error?.message || error);
+  }
 
   const tyreMap = new Map();
   mappedTyres.forEach(t => tyreMap.set(t.tyre_no, t.make));
@@ -1352,6 +1368,56 @@ async function fetchEvidenceCandidates(supabase, siteId) {
   return map;
 }
 
+// Repeated layout syncs can write the same removal event several times.
+// Collapse identical events before summing so life is not multiplied.
+function dedupeRemovalLifeKm(removalRows = []) {
+  const seen = new Set();
+  let total = 0;
+
+  for (const row of removalRows || []) {
+    const key = [
+      row.activity_date || row.activity_at_ms || '',
+      row.meter_reading ?? row.odometer ?? '',
+      row.life_achieved_in_this_run ?? row.life_achieved ?? ''
+    ].join('|');
+
+    if (seen.has(key)) continue;
+    seen.add(key);
+    total += Number(row.life_achieved_in_this_run ?? row.life_achieved ?? 0);
+  }
+
+  return total;
+}
+
+async function fetchRemovalLifeByTyreId(client, tyreIds) {
+  const lifeById = new Map();
+  const ids = Array.from(new Set((tyreIds || []).filter(Boolean)));
+  if (ids.length === 0) return lifeById;
+
+  const chunkSize = 100;
+  for (let index = 0; index < ids.length; index += chunkSize) {
+    const chunk = ids.slice(index, index + chunkSize);
+    const { data, error } = await client
+      .from('tyre_activity_log')
+      .select('tyre_id, activity_date, meter_reading, life_achieved_in_this_run')
+      .in('tyre_id', chunk)
+      .eq('activity_type', 'REMOVAL');
+
+    if (error) throw error;
+
+    const rowsByTyre = new Map();
+    for (const row of data || []) {
+      if (!rowsByTyre.has(row.tyre_id)) rowsByTyre.set(row.tyre_id, []);
+      rowsByTyre.get(row.tyre_id).push(row);
+    }
+    for (const [tyreId, rows] of rowsByTyre.entries()) {
+      lifeById.set(tyreId, dedupeRemovalLifeKm(rows));
+    }
+  }
+
+  return lifeById;
+}
+
 function buildTyreRecords({ tyres, logs, vehicleMap, evidenceCandidates }) {
   const logsByTyre = new Map();
   for (const log of logs) {
@@ -1404,6 +1470,9 @@ function buildTyreRecords({ tyres, logs, vehicleMap, evidenceCandidates }) {
       current_rtd2: valueOrDash(lastInspection?.rtd2),
       odometer,
       total_life_run: Number(tyre.total_life_run || 0),
+      ...(removals.length > 0 && String(status).toLowerCase() !== 'running'
+        ? { deduped_life: dedupeRemovalLifeKm(removals) }
+        : {}),
       removal_date: lastRemoval?.activity_date || '-',
       removal_rtd: numberOrNull(lastRemoval?.rtd1 ?? lastRemoval?.rtd2),
       initial_rtd_derived: derivedInitialRtd,
@@ -1542,11 +1611,15 @@ function buildLegacyPressureEvents({ logs, tyreMap, vehicleMap }) {
       const foundPsi = numberOrNull(log.psi_found);
       const correctedPsi = numberOrNull(log.psi_corrected);
 
-      if (!tyreNo || (!Number.isFinite(foundPsi) && !Number.isFinite(correctedPsi))) {
+      // 0 PSI means "not captured"; require a real reading and a real date so
+      // a blank row cannot be dated to "today" and appear as a fresh bucket.
+      const hasReading = (foundPsi > 0) || (correctedPsi > 0);
+      const dateValue = log.activity_date || log.created_at;
+      if (!tyreNo || !hasReading || !dateValue) {
         return null;
       }
 
-      const checkedAtMs = toDateTimeMillis(log.activity_date || log.created_at);
+      const checkedAtMs = toDateTimeMillis(dateValue);
       return {
         id: String(log.id || `legacy-pressure-${tyreNo}-${checkedAtMs}`),
         tyre_serial: tyreNo,
@@ -1554,7 +1627,7 @@ function buildLegacyPressureEvents({ logs, tyreMap, vehicleMap }) {
         position_code: position || '-',
         checked_at_ms: checkedAtMs,
         checked_at: new Date(checkedAtMs).toISOString(),
-        checked_date: toDateString(log.activity_date || log.created_at),
+        checked_date: toDateString(dateValue),
         found_psi: Number.isFinite(foundPsi) ? foundPsi : null,
         corrected_psi: Number.isFinite(correctedPsi) ? correctedPsi : null,
         action: null,
@@ -2302,7 +2375,7 @@ function collectLifecycleRuns(tyreRecords) {
       truck: row.vehicle_no || '-',
       fitment_date: row.first_fitment_date || '-',
       removal_date: row.removal_date || '-',
-      life_achieved: Number(row.total_life_run || 0),
+      life_achieved: Number(row.deduped_life ?? row.total_life_run ?? 0),
       initial_rtd: numberOrNull(row.otd)
         ?? numberOrNull(row.initial_rtd_derived),
       removal_rtd: numberOrNull(row.removal_rtd)
@@ -2371,7 +2444,8 @@ function buildPressureLossAnalytics({ pressureEvents, tyreRecords, targets }) {
     const foundPsi = numberOrNull(row?.found_psi);
     const correctedPsi = numberOrNull(row?.corrected_psi);
 
-    if (!serial || !Number.isFinite(checkedAtMs) || (!Number.isFinite(foundPsi) && !Number.isFinite(correctedPsi))) {
+    const hasPressureReading = (foundPsi > 0) || (correctedPsi > 0);
+    if (!serial || !Number.isFinite(checkedAtMs) || !hasPressureReading) {
       continue;
     }
 

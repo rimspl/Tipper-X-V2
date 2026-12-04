@@ -545,7 +545,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Scrap Life</h3>
-                  <p class="chart-note">Grouped by month of removal with above-target vs below-target outcome split.</p>
+                  <p class="chart-note">Grouped by month of removal with above-target vs below-target outcome split. Counts are shown inside the bars; the label above each bar is the total removed that month.</p>
                 </div>
               </div>
               <canvas id="chartTyreLifeScrap"></canvas>
@@ -554,7 +554,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Running Tyres with Current Status</h3>
-                  <p class="chart-note">Target-life brackets split into good wear rate and fast wear rate using current RTD vs expected wear pace.</p>
+                  <p class="chart-note">Target-life brackets split into good wear rate and fast wear rate using current RTD vs expected wear pace. Numbers inside the bars are tyre counts; the label above each bar is the total active tyres in that bracket.</p>
                 </div>
               </div>
               <canvas id="chartTyreLifeRunning"></canvas>
@@ -620,15 +620,6 @@
             <article class="chart-card wide">
               <div class="analytics-card-head">
                 <div>
-                  <h3>Scrap Tyre Utilization and Potential Loss</h3>
-                  <p class="chart-note">Monthly 100% stacked view of average rubber used vs average rubber wasted.</p>
-                </div>
-              </div>
-              <canvas id="chartRubberMonthly"></canvas>
-            </article>
-            <article class="chart-card wide">
-              <div class="analytics-card-head">
-                <div>
                   <h3>Current Status and Current Potential</h3>
                   <p class="chart-note">Scatter view of running tyres with a benchmark line from the best-performing wear-rate cluster. Green means at or better than threshold; red means above-threshold consumption.</p>
                 </div>
@@ -646,6 +637,16 @@
             </div>
             <button id="exportAnalyticsRubberXls" class="btn btn-secondary">Export Excel</button>
           </div>
+          <article class="chart-card wide">
+            <div class="analytics-card-head">
+              <div>
+                <h3>Rubber Usage vs Rubber Wasted</h3>
+                <p class="chart-note">Monthly 100% stacked view of average rubber used vs average rubber wasted at removal.</p>
+              </div>
+              <button id="exportAnalyticsRubberChartXls" class="btn btn-secondary">Download Excel</button>
+            </div>
+            <canvas id="chartRubberMonthly"></canvas>
+          </article>
           <div class="table-wrap table-wrap-analytics"><table><thead><tr>
             <th>Tyre No</th>
             <th>Brand</th>
@@ -696,7 +697,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Running (Brand-wise)</h3>
-                  <p class="chart-note">Percentage of active tyres on-track for target life vs projecting to fail early.</p>
+                  <p class="chart-note">Percentage of active tyres on-track for target life vs projecting to fail early. Percentages are shown inside each segment.</p>
                 </div>
               </div>
               <canvas id="chartBrandRunning"></canvas>
@@ -805,8 +806,8 @@
 <article class="analytics-block accent-warn" data-report="defectTrend">
           <div class="analytics-head">
             <div>
-              <h3>Defect Trend by Position (90-Day)</h3>
-              <p class="analytics-note">Positions with the highest defect rates in the last 90 days.</p>
+              <h3>Defect Trend by Position</h3>
+              <p class="analytics-note">Rolling 180-day window. Positions are ranked by defects as a share of all events; a defect is a real PSI reading below 85% of the site target.</p>
             </div>
           </div>
           <div class="table-wrap table-wrap-analytics"><table><thead><tr>
@@ -822,7 +823,7 @@
           <div class="analytics-head">
             <div>
               <h3>Removal Reasons</h3>
-              <p class="analytics-note">Breakdown of recorded tyre removal reasons.</p>
+              <p class="analytics-note">Rolling 12-month breakdown of recorded tyre removal reasons. Reasons are normalised into a small set; blank reasons appear as “Not specified”.</p>
             </div>
           </div>
           <div class="table-wrap table-wrap-analytics"><table><thead><tr>
@@ -836,7 +837,7 @@
           <div class="analytics-head">
             <div>
               <h3>Pressure vs Fuel Cost</h3>
-              <p class="analytics-note">Monthly comparison of target fuel cost vs actual fuel cost.</p>
+              <p class="analytics-note">Monthly comparison of target fuel cost vs actual fuel cost. Target cost uses the same ₹/L price every month; it moves only because the distance driven changes. Hover a month to see km, litres and actual km/L.</p>
             </div>
           </div>
           <div class="chart-container" style="position:relative;height:300px;width:100%">
