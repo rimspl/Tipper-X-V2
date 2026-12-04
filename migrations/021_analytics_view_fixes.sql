@@ -22,8 +22,12 @@
 -- 1. DEFECT TREND BY POSITION (rolling 180 days)
 --    A "defect" is a real pressure reading below 85% of the site target.
 --    PSI 0 / NULL means "not captured" and is not a defect.
+--
+-- NOTE: CREATE OR REPLACE VIEW cannot rename columns, so drop the previous
+-- definition first (it already exists with the *_90d column names).
 -- ─────────────────────────────────────────────────────────────────────
-create or replace view public.v_defect_trend_by_position as
+drop view if exists public.v_defect_trend_by_position;
+create view public.v_defect_trend_by_position as
 with site_targets as (
   select id as site_id,
          coalesce(pressure_base_psi, 120) as target_psi
@@ -54,7 +58,8 @@ limit 100;
 -- ─────────────────────────────────────────────────────────────────────
 -- 2. REMOVAL REASONS (rolling 12 months, normalised)
 -- ─────────────────────────────────────────────────────────────────────
-create or replace view public.v_removal_reasons_pie as
+drop view if exists public.v_removal_reasons_pie;
+create view public.v_removal_reasons_pie as
 with removal_rows as (
   select
     v.site_id,
