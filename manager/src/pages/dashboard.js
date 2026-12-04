@@ -697,22 +697,44 @@ function renderAllHeavyModules() {
 
 function applyReportVisibility() {
   state.reportsVisibilityApplied = true;
-  const enabled = state.enabledReports;
-  if (!enabled || enabled.length === 0) return;
+  const configured = state.enabledReports;
+  if (!configured || configured.length === 0) return;
 
-  document.querySelectorAll('[data-report]').forEach(el => {
-    el.style.display = enabled.includes(el.dataset.report) ? '' : 'none';
+  // Site Settings only exposes the parent report toggles, not the chart
+  // sub-sections (tyreLifeCharts, rubberCharts, ...) or the Analytics tab.
+  // Treat each chart block as enabled whenever its owning report is enabled,
+  // so a normal settings save can never hide the charts again.
+  const enabled = new Set(configured);
+  const CHART_REPORT_PARENTS = {
+    tyreLifeCharts: 'tyreLife',
+    rubberCharts: 'rubberUtil',
+    brandCharts: 'brandWise',
+    pressureCharts: 'pressureLeakage'
+  };
+  Object.entries(CHART_REPORT_PARENTS).forEach(([chartId, parentId]) => {
+    if (enabled.has(parentId)) enabled.add(chartId);
   });
 
-  document.getElementById('tab-tyres').style.display = enabled.includes('tyreRecords') ? '' : 'none';
-  document.getElementById('tab-inspection').style.display = enabled.includes('inspectionRecords') ? '' : 'none';
-  document.getElementById('tab-savings').style.display = enabled.includes('savings') ? '' : 'none';
+  // The Analytics tab hosts all of the report sections, so it should be
+  // available whenever at least one analytics report is enabled.
+  if (ANALYTICS_REPORTS.some(report => enabled.has(report.id))) {
+    enabled.add('analytics');
+  }
+  const isEnabled = (key) => enabled.has(key);
+
+  document.querySelectorAll('[data-report]').forEach(el => {
+    el.style.display = isEnabled(el.dataset.report) ? '' : 'none';
+  });
+
+  document.getElementById('tab-tyres').style.display = isEnabled('tyreRecords') ? '' : 'none';
+  document.getElementById('tab-inspection').style.display = isEnabled('inspectionRecords') ? '' : 'none';
+  document.getElementById('tab-savings').style.display = isEnabled('savings') ? '' : 'none';
 
   document.querySelectorAll('.tab-btn').forEach(btn => {
     const tab = btn.dataset.tab;
     const map = { tyres: 'tyreRecords', inspection: 'inspectionRecords', savings: 'savings', analytics: 'analytics' };
     const key = map[tab];
-    if (key && !enabled.includes(key)) {
+    if (key && !isEnabled(key)) {
       btn.style.display = 'none';
       if (btn.classList.contains('active')) {
         const firstVisible = Array.from(document.querySelectorAll('.tab-btn')).find(b => b.style.display !== 'none');

@@ -56,7 +56,7 @@ SELECT
     250, 2.8,
     120000, true,
     12000, 0.75,
-    '["tyreRecords","inspectionRecords","savings","fleetHealth","tyreLife","rubberUtil","brandWise","pressureLeakage","ageDist","defectTrend","removalReasons","pressureFuelCost","pressureHeatmap","rtdScrapping","retreadEligible","brandCostPerKm","tyrePnL"]'::jsonb
+    '["tyreRecords","inspectionRecords","savings","fleetHealth","tyreLife","tyreLifeCharts","rubberUtil","rubberCharts","brandWise","brandCharts","pressureLeakage","pressureCharts","ageDist","defectTrend","removalReasons","pressureFuelCost","pressureHeatmap","rtdScrapping","retreadEligible","brandCostPerKm","tyrePnL","analytics"]'::jsonb
 WHERE NOT EXISTS (SELECT 1 FROM public.sites WHERE invite_code = 'DEMO0001');
 
 -- ---------------------------------------------------------------------

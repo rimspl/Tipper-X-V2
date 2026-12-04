@@ -45,7 +45,7 @@ async function seed() {
       pressure_model_enabled: true,
       retread_cost: 12000,
       rate_per_km: 0.75,
-      enabled_reports: JSON.stringify(["tyreRecords","inspectionRecords","savings","fleetHealth","tyreLife","rubberUtil","brandWise","pressureLeakage","ageDist","defectTrend","removalReasons","pressureFuelCost","pressureHeatmap","rtdScrapping","retreadEligible","brandCostPerKm","tyrePnL"])
+      enabled_reports: JSON.stringify(["tyreRecords","inspectionRecords","savings","fleetHealth","tyreLife","tyreLifeCharts","rubberUtil","rubberCharts","brandWise","brandCharts","pressureLeakage","pressureCharts","ageDist","defectTrend","removalReasons","pressureFuelCost","pressureHeatmap","rtdScrapping","retreadEligible","brandCostPerKm","tyrePnL","analytics"])
     }).select('id').single();
     if (siteErr) { console.log('site ERR:', siteErr.message); return; }
     console.log('site: created, id=' + site.id);

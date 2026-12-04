@@ -974,8 +974,25 @@
             });
         }
 
+        // The settings form only has the parent report toggles. Keep the chart
+        // sub-sections and the Analytics tab in sync so saving can't strip the
+        // ids the dashboard needs to render those sections.
+        const CHART_REPORT_PARENTS = {
+            tyreLifeCharts: 'tyreLife',
+            rubberCharts: 'rubberUtil',
+            brandCharts: 'brandWise',
+            pressureCharts: 'pressureLeakage'
+        };
+
         function getEnabledReports() {
-            return Array.from(document.querySelectorAll('.report-toggle:checked')).map(cb => cb.value);
+            const values = Array.from(document.querySelectorAll('.report-toggle:checked')).map(cb => cb.value);
+            Object.entries(CHART_REPORT_PARENTS).forEach(([chartId, parentId]) => {
+                if (values.includes(parentId)) values.push(chartId);
+            });
+            if (values.length > 0 && !values.includes('analytics')) {
+                values.push('analytics');
+            }
+            return values;
         }
 
         async function saveSettings() {
