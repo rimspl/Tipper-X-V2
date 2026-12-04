@@ -23,10 +23,11 @@
 --    A "defect" is a real pressure reading below 85% of the site target.
 --    PSI 0 / NULL means "not captured" and is not a defect.
 --
--- NOTE: CREATE OR REPLACE VIEW cannot rename columns, so drop the previous
--- definition first (it already exists with the *_90d column names).
+-- NOTE: CREATE OR REPLACE VIEW cannot rename columns, so rename the previous
+-- definition out of the way first (safer than DROP: the old definition can be
+-- renamed back if needed) and then create the corrected views with new names.
 -- ─────────────────────────────────────────────────────────────────────
-drop view if exists public.v_defect_trend_by_position;
+alter view public.v_defect_trend_by_position rename to v_defect_trend_by_position_pre_021;
 create view public.v_defect_trend_by_position as
 with site_targets as (
   select id as site_id,
@@ -58,7 +59,7 @@ limit 100;
 -- ─────────────────────────────────────────────────────────────────────
 -- 2. REMOVAL REASONS (rolling 12 months, normalised)
 -- ─────────────────────────────────────────────────────────────────────
-drop view if exists public.v_removal_reasons_pie;
+alter view public.v_removal_reasons_pie rename to v_removal_reasons_pie_pre_021;
 create view public.v_removal_reasons_pie as
 with removal_rows as (
   select
