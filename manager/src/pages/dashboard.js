@@ -1889,7 +1889,11 @@ function registerValueLabelsPlugin() {
   Chart.register({
     id: 'valueLabels',
     afterDatasetsDraw(chart) {
-      const options = chart.options?.plugins?.valueLabels;
+      // Read plugin options from the raw config, NOT chart.options.
+      // Chart.js's resolved-options proxy treats `formatter` as a scriptable
+      // option and throws "Recursion detected: formatter->formatter", which
+      // silently aborted this hook and hid every in-bar value label.
+      const options = chart.config?.options?.plugins?.valueLabels;
       // Opt-in only: without an explicit `display: true` the plugin must stay
       // out of the way, otherwise every bar chart in the dashboard gets labels.
       if (!options || options.display !== true) return;
