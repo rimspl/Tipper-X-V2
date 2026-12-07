@@ -787,9 +787,10 @@ function renderPressureFuelCost() {
   const labels = Object.keys(monthly).sort().slice(-12);
   const targetData = labels.map(m => Math.round(monthly[m].targetCost));
   const actualData = labels.map(m => Math.round(monthly[m].actualCost));
-  const ctx = canvas.getContext('2d');
-  if (window._pressureFuelCostChart) window._pressureFuelCostChart.destroy();
-  window._pressureFuelCostChart = new Chart(ctx, {
+  // Go through createChart so this chart shares the dashboard's defaults and
+  // lifecycle. Creating it by hand left an untracked instance on the canvas
+  // that destroyAllCharts() could not clean up.
+  createChart('pressureFuelCostChart', {
     type: 'bar',
     data: {
       labels,
@@ -959,9 +960,8 @@ function renderBrandCostPerKm() {
     .sort((a, b) => b.costPerKm - a.costPerKm);
   const labels = entries.map(e => e.brand);
   const data = entries.map(e => e.costPerKm);
-  const ctx = canvas.getContext('2d');
-  if (window._brandCostPerKmChart) window._brandCostPerKmChart.destroy();
-  window._brandCostPerKmChart = new Chart(ctx, {
+  // Shared helper: keeps this chart tracked for destroy/re-render like the rest.
+  createChart('brandCostPerKmChart', {
     type: 'bar',
     data: {
       labels,
@@ -4714,8 +4714,18 @@ function applyReportDeepLink() {
   if (!state.reportDeepLink || !state.reportsVisibilityApplied) return;
 
   const key = state.reportDeepLink;
-  const block = document.querySelector(`[data-report="${key}"]`);
   state.reportDeepLinkApplied = true;
+
+  // "analytics" / "dashboard" name the whole tab, not a card inside it. Treat
+  // them as "open Analytics", so a shared link like ?report=analytics does not
+  // pop up "That report is not enabled for this site."
+  const TAB_LEVEL_LINKS = new Set(['analytics', 'dashboard', 'reports', 'overview']);
+  if (TAB_LEVEL_LINKS.has(String(key).toLowerCase())) {
+    if (isTabAvailable('analytics')) switchTab('analytics');
+    return;
+  }
+
+  const block = document.querySelector(`[data-report="${key}"]`);
 
   if (!block || block.style.display === 'none' || !isTabAvailable('analytics')) {
     switchTab('analytics');
