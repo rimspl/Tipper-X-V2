@@ -609,6 +609,137 @@ input:focus, select:focus {
   white-space: nowrap;
 }
 
+/* ── Analytics: Fleet Health gauge + breakdown ─────────────────────────
+   The markup and renderer existed, but these desktop rules were missing,
+   so the gauge collapsed into a plain vertical text list. */
+.health-score-row {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  flex-wrap: wrap;
+}
+
+.health-gauge-wrap { flex: 0 0 auto; }
+
+.health-gauge {
+  --health-pct: 0%;
+  --health-color: var(--ok);
+  position: relative;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(
+    var(--health-color) var(--health-pct),
+    rgba(255, 255, 255, 0.08) 0
+  );
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.health-gauge::after {
+  content: '';
+  position: absolute;
+  inset: 12px;
+  border-radius: 50%;
+  background: var(--surface-soft);
+}
+
+.health-gauge-inner {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+
+.health-score-value {
+  font-size: 2.3rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #f8fafc;
+}
+
+.health-score-label {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--health-color);
+}
+
+.health-breakdown {
+  flex: 1 1 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.health-sub {
+  display: grid;
+  grid-template-columns: 160px minmax(80px, 1fr) 56px;
+  align-items: center;
+  gap: 12px;
+}
+
+.health-sub-label { font-size: 0.82rem; color: #cfe9df; }
+
+.health-sub-bar {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.health-sub-value {
+  font-size: 0.82rem;
+  text-align: right;
+  color: #e0f5ed;
+}
+
+.health-score-empty { padding: 18px; color: var(--ink-soft); }
+
+/* ── Analytics: inline bars, percentages and badges ──────────────────── */
+.bar-inline {
+  display: inline-block;
+  width: 100%;
+  max-width: 220px;
+  height: 8px;
+  margin-right: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--info);
+}
+
+.bar-fill.ok { background: var(--ok); }
+.bar-fill.info { background: var(--info); }
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.danger { background: var(--danger); }
+
+.pct-label { font-size: 0.8rem; color: var(--ink-soft); }
+
+.pct-badge {
+  display: inline-block;
+  min-width: 52px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.pct-low { background: var(--ok-soft); color: #34d399; }
+.pct-mid { background: var(--warn-soft); color: #fbbf24; }
+.pct-high { background: var(--danger-soft); color: #f87171; }
+
 @media (max-width: 640px) {
   .history-picker-head { flex-direction: column; }
 }

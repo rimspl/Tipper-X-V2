@@ -965,7 +965,7 @@ function renderBrandCostPerKm() {
     type: 'bar',
     data: {
       labels,
-      datasets: [{ label: '₹/KM', data, backgroundColor: 'rgba(59,130,246,0.7)', borderRadius: 4 }]
+      datasets: [{ label: '₹/KM', data, backgroundColor: 'rgba(59,130,246,0.7)', borderRadius: 4, maxBarThickness: 120 }]
     },
     options: {
       indexAxis: 'y', responsive: true, maintainAspectRatio: false,
@@ -2825,7 +2825,9 @@ function renderBrandScrapChart() {
           data: rows.map((row) => row.avgLife),
           backgroundColor: brandColors.map((row) => row.backgroundColor),
           borderColor: brandColors.map((row) => row.borderColor),
-          borderWidth: 1
+          borderWidth: 1,
+          // One brand in the data must still look like a bar, not a wall.
+          maxBarThickness: 120
         },
         {
           label: 'Target Life',
@@ -2915,7 +2917,8 @@ function renderBrandRunningChart() {
           backgroundColor: 'rgba(16, 185, 129, 0.76)',
           borderColor: '#10b981',
           borderWidth: 1,
-          stack: 'brandHealth'
+          stack: 'brandHealth',
+          maxBarThickness: 120
         },
         {
           label: 'Projecting to Fail Early',
@@ -2923,7 +2926,8 @@ function renderBrandRunningChart() {
           backgroundColor: 'rgba(239, 68, 68, 0.78)',
           borderColor: '#ef4444',
           borderWidth: 1,
-          stack: 'brandHealth'
+          stack: 'brandHealth',
+          maxBarThickness: 120
         }
       ]
     },
