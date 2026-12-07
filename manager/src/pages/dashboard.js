@@ -1889,11 +1889,12 @@ function registerValueLabelsPlugin() {
   Chart.register({
     id: 'valueLabels',
     afterDatasetsDraw(chart) {
-      // Read plugin options from the raw config, NOT chart.options.
-      // Chart.js's resolved-options proxy treats `formatter` as a scriptable
-      // option and throws "Recursion detected: formatter->formatter", which
-      // silently aborted this hook and hid every in-bar value label.
-      const options = chart.config?.options?.plugins?.valueLabels;
+      // Read the plain options captured at chart-creation time. Going through
+      // chart.options or chart.config.options hits Chart.js's resolver proxy,
+      // which invokes `formatter` as a scriptable option and throws
+      // "Cannot convert object to primitive value", aborting the hook and
+      // hiding every in-bar value label.
+      const options = chart.$valueLabelOptions;
       // Opt-in only: without an explicit `display: true` the plugin must stay
       // out of the way, otherwise every bar chart in the dashboard gets labels.
       if (!options || options.display !== true) return;
@@ -2022,7 +2023,13 @@ function createChart(canvasId, config) {
   restoreChartCanvas(canvasId);
   destroyChart(canvasId);
   configureChartDefaults();
-  chartInstances[canvasId] = new Chart(canvas, config);
+  const chart = new Chart(canvas, config);
+  // Chart.js wraps chart.options (and chart.config.options) in a resolver
+  // proxy. Calling a function option such as `formatter` through it throws
+  // "Cannot convert object to primitive value". Keep the plain, raw plugin
+  // options on the instance so the valueLabels hook can call them safely.
+  chart.$valueLabelOptions = config.options?.plugins?.valueLabels || null;
+  chartInstances[canvasId] = chart;
 }
 
 function destroyChart(key) {
