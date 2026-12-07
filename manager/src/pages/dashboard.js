@@ -3140,6 +3140,12 @@ function renderAllCharts() {
   renderBrandRunningChart();
   renderPressureIncidentChart();
   renderPressureWearChart();
+  // These two live in the "heavy modules" section, but destroyAllCharts()
+  // wipes every tracked chart, so they must be rebuilt here as well. Before
+  // they were tracked, they survived only because destroyAllCharts() could
+  // not see them — which is the untracked-instance bug this fixes.
+  renderPressureFuelCost();
+  renderBrandCostPerKm();
 }
 
 function renderAnalytics() {
