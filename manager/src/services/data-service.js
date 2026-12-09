@@ -221,7 +221,7 @@ const memoryCache = new Map();
 const pendingManagerFetches = new Map();
 
 export function invalidateManagerDataset(siteId) {
-  const cacheKey = `rims_manager_dataset_${siteId}`;
+  const cacheKey = `rims_manager_dataset_v2_${siteId}`;
   memoryCache.delete(cacheKey);
   removeFromCache(cacheKey).catch(() => {});
 }
@@ -236,7 +236,7 @@ function managerDatasetHasData(data) {
 }
 
 export async function fetchManagerDataset(siteId, onRevalidated) {
-    const cacheKey = `rims_manager_dataset_${siteId}`;
+    const cacheKey = `rims_manager_dataset_v2_${siteId}`;
 
   if (pendingManagerFetches.has(cacheKey)) {
     return pendingManagerFetches.get(cacheKey);
@@ -884,6 +884,94 @@ async function fetchAllViewRows(supabase, viewName, siteId) {
   return allRows;
 }
 
+async function fetchPagedRows(supabase, table, select, applyFilter) {
+  const allRows = [];
+  const pageSize = 1000;
+  let offset = 0;
+  for (;;) {
+    let query = supabase.from(table).select(select);
+    if (applyFilter) query = applyFilter(query);
+    const { data, error } = await query.range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const rows = data || [];
+    allRows.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += rows.length;
+  }
+  return allRows;
+}
+
+async function fetchSiteTyreOwnership(supabase, siteId) {
+  const rows = await fetchPagedRows(
+    supabase, 'tyres', 'id,tyre_no,site_id,current_vehicle_id,status',
+    (q) => q.eq('site_id', siteId)
+  );
+  return new Map((rows || []).map((row) => [row.id, row]));
+}
+
+async function fetchLifecycleRunsByTyre(supabase, siteId, tyres) {
+  const runsByTyre = new Map();
+  const tyreIds = (tyres || []).map((t) => t.id).filter(Boolean);
+  if (tyreIds.length === 0) return runsByTyre;
+
+  const vehicleRows = await fetchPagedRows(
+    supabase, 'vehicles', 'id,vehicle_no',
+    (q) => q.eq('site_id', siteId)
+  ).catch(() => []);
+  const vehicleMap = new Map((vehicleRows || []).map((v) => [v.id, v.vehicle_no]));
+
+  const activities = [];
+  for (let i = 0; i < tyreIds.length; i += 50) {
+    const chunk = tyreIds.slice(i, i + 50);
+    const rows = await fetchPagedRows(
+      supabase, 'tyre_activity_log',
+      'id,tyre_id,vehicle_id,activity_type,activity_date,meter_reading,rtd1,rtd2,life_achieved_in_this_run,removal_reason,created_at',
+      (q) => q.in('tyre_id', chunk).order('activity_date', { ascending: true }).order('created_at', { ascending: true })
+    );
+    activities.push(...rows);
+  }
+
+  const tyreById = new Map((tyres || []).map((t) => [t.id, t]));
+  const fitsByKey = new Map();
+  for (const act of activities) {
+    if (act.activity_type !== 'FITMENT') continue;
+    const key = `${act.tyre_id}|${act.vehicle_id || ''}`;
+    if (!fitsByKey.has(key)) fitsByKey.set(key, []);
+    fitsByKey.get(key).push(act);
+  }
+
+  for (const act of activities) {
+    if (act.activity_type !== 'REMOVAL') continue;
+    const tyre = tyreById.get(act.tyre_id);
+    if (!tyre) continue;
+    const key = `${act.tyre_id}|${act.vehicle_id || ''}`;
+    const candidates = (fitsByKey.get(key) || []).filter((f) => f.activity_date < act.activity_date);
+    if (candidates.length === 0) continue;
+    const fit = candidates[candidates.length - 1];
+    const fitMeter = numberOrNull(fit.meter_reading);
+    const remMeter = numberOrNull(act.meter_reading);
+    if (fitMeter === null || remMeter === null) continue;
+    if (fitMeter < 0 || fitMeter > 1000000 || remMeter < 0 || remMeter > 1000000) continue;
+    const life = remMeter - fitMeter;
+    if (life < 0) continue;
+    if (!runsByTyre.has(act.tyre_id)) runsByTyre.set(act.tyre_id, []);
+    runsByTyre.get(act.tyre_id).push({
+      tyre_id: act.tyre_id,
+      tyre_no: tyre.tyre_no,
+      brand: tyre.make || '-',
+      size: tyre.size || '-',
+      truck: vehicleMap.get(act.vehicle_id) || vehicleMap.get(fit.vehicle_id) || tyre.vehicle_no || '-',
+      fitment_date: fit.activity_date || '-',
+      removal_date: act.activity_date || '-',
+      life_achieved: life,
+      initial_rtd: numberOrNull(fit.rtd1),
+      removal_rtd: numberOrNull(act.rtd1),
+      tyre_status: tyre.status || 'Unknown'
+    });
+  }
+  return runsByTyre;
+}
+
 async function fetchFastManagerDataset({ supabase, siteId, email }) {
   let tyreRecords;
   let inspectionRecords;
@@ -904,13 +992,43 @@ async function fetchFastManagerDataset({ supabase, siteId, email }) {
     vehicle_no: row.truck || '-',
     last_inspection_date: row.latest_inspection_date || '-',
     last_activity_date: row.latest_activity_date ?? row.latest_inspection_date ?? '-',
-    current_rtd1: row.latest_rtd1 ?? row.initial_rtd1 ?? '-',
-    current_rtd2: row.latest_rtd2 ?? row.initial_rtd2 ?? '-',
+    current_rtd1: row.latest_rtd1 ?? '-',
+    current_rtd2: row.latest_rtd2 ?? '-',
     total_life_run: row.life_achieved || 0,
     odometer: numberOrNull(row.latest_odometer),
-    initial_rtd_derived: numberOrNull(row.initial_rtd1) ?? numberOrNull(row.latest_rtd1),
+    initial_rtd_derived: numberOrNull(row.initial_rtd1),
     latest_rtd_derived: null
   }));
+
+  // Site scope + lifecycle history. The manager view attributes tyres through
+  // their fitment vehicles, which pulls in other sites' tyres. Restrict to
+  // tyres the site actually owns (public.tyres.site_id), mark mounted state
+  // from current_vehicle_id, and build per-run lifecycle history by pairing
+  // each removal with the latest prior fitment on the same vehicle.
+  try {
+    const ownership = await fetchSiteTyreOwnership(client, siteId);
+    if (ownership.size > 0) {
+      const scoped = mappedTyres.filter((tyre) => ownership.has(tyre.id));
+      if (scoped.length > 0) {
+        mappedTyres.length = 0;
+        mappedTyres.push(...scoped);
+      }
+      for (const tyre of mappedTyres) {
+        const own = ownership.get(tyre.id);
+        if (!own) continue;
+        tyre.is_mounted = !!own.current_vehicle_id;
+        const st = String(own.status || '').toLowerCase();
+        if (st === 'scrapped' || st === 'removed' || st === 'retired') tyre.status = own.status;
+      }
+      const lifecycleByTyre = await fetchLifecycleRunsByTyre(client, siteId, mappedTyres);
+      for (const tyre of mappedTyres) {
+        const runs = lifecycleByTyre.get(tyre.id);
+        if (runs && runs.length > 0) tyre.lifecycle_runs = runs;
+      }
+    }
+  } catch (error) {
+    console.warn('Site ownership scoping unavailable; using view rows as-is:', error?.message || error);
+  }
 
   // The view's life_achieved is the cached SUM over the activity ledger, so
   // duplicated removal rows inflate it. Recompute from de-duplicated removals.
@@ -1214,6 +1332,12 @@ export function buildAnalyticsSnapshot({ tyreRecords, fuelRows, targets, pressur
     return sum + row.variance * perKmCost;
   }, 0);
 
+  const tyreLifeLoss = sectionA.reduce((sum, row) => {
+    if (row.target_life <= 0 || row.variance >= 0 || !(row.actual_life > 0)) return sum;
+    const perKmCost = row.tyre_cost / row.target_life;
+    return sum + (-row.variance) * perKmCost;
+  }, 0);
+
   const rubberLoss = sectionB.reduce((sum, row) => sum + row.value_lost, 0);
   const fuelImpact = buildFuelImpact(sectionD);
   const pressureImpact = -Number(pressure.summary.cumulative_loss || 0);
@@ -1230,7 +1354,7 @@ export function buildAnalyticsSnapshot({ tyreRecords, fuelRows, targets, pressur
       target: `${formatNumber(targets.targetTyreLife)} ${targets.lifeUnit}`,
       current: `${formatNumber(avg(sectionA.map((row) => row.actual_life)))} ${targets.lifeUnit}`,
       variance: `${formatNumber(avg(sectionA.map((row) => row.variance)))} ${targets.lifeUnit}`,
-      impact: tyreLifeImpact
+      impact: tyreLifeImpact - tyreLifeLoss
     },
     {
       parameter: 'Rubber Utilisation',
@@ -1266,6 +1390,7 @@ export function buildAnalyticsSnapshot({ tyreRecords, fuelRows, targets, pressur
     sectionPressureTyres,
     pressure,
     savings,
+    tyreLifeLoss,
     totalImpact
   };
 }
@@ -2368,6 +2493,14 @@ function collectLifecycleRuns(tyreRecords) {
       continue;
     }
 
+    // No paired lifecycle runs: only count the tyre as history when it has a
+    // real removal with recorded life. Open runs and zero-life artifacts are
+    // not completed runs and must not enter scrap/loss analytics.
+    const fallbackLife = Number(row.deduped_life ?? row.total_life_run ?? 0);
+    if (!row.removal_date || row.removal_date === '-' || !(fallbackLife > 0)) {
+      continue;
+    }
+
     runs.push({
       tyre_no: row.tyre_no,
       brand: row.make || '-',
@@ -2375,7 +2508,7 @@ function collectLifecycleRuns(tyreRecords) {
       truck: row.vehicle_no || '-',
       fitment_date: row.first_fitment_date || '-',
       removal_date: row.removal_date || '-',
-      life_achieved: Number(row.deduped_life ?? row.total_life_run ?? 0),
+      life_achieved: fallbackLife,
       initial_rtd: numberOrNull(row.otd)
         ?? numberOrNull(row.initial_rtd_derived),
       removal_rtd: numberOrNull(row.removal_rtd)
