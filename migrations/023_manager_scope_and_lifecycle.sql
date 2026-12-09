@@ -176,8 +176,9 @@ join lateral (
     select l.activity_date, l.meter_reading, l.rtd1, l.vehicle_id
     from public.tyre_activity_log l
     where l.tyre_id = r.tyre_id
+      and l.vehicle_id = r.vehicle_id
       and l.activity_type = 'FITMENT'
-      and l.activity_date <= r.activity_date
+      and l.activity_date < r.activity_date
     order by l.activity_date desc, l.created_at desc
     limit 1
 ) f on true
