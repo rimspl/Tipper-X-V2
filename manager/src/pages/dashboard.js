@@ -580,7 +580,12 @@ async function loadCoreData() {
     state.ageDistribution = age;
     state.defectTrend = defect;
     state.removalReasons = removal;
-    if (hs) state.dataErrors.health = false;
+    if (hs) {
+      state.dataErrors.health = false;
+      fleetHealthRetryCount = 0;
+    } else {
+      scheduleFleetHealthRetry();
+    }
     // These views resolve after the first paint; refresh the cards/tables so
     // Fleet Health does not stay stuck on "being computed".
     renderFleetHealthScore();
@@ -3227,56 +3232,97 @@ function renderAnalytics() {
    NEW: Fleet Health Score (C5)
    ─ Composite 0-100 gauge with 5 sub-score breakdown
    ═══════════════════════════════════════════════════════════ */
+function healthSubRow(label, value, max, fillClass) {
+  const raw = Number(value);
+  const safe = Number.isFinite(raw) ? raw : 0;
+  const width = Math.max(0, Math.min(safe / max * 100, 100));
+  return `
+      <div class="health-sub">
+        <span class="health-sub-label">${label}</span>
+        <span class="health-sub-bar"><span style="width:${width}%" class="bar-fill ${fillClass}"></span></span>
+        <span class="health-sub-value">${Math.round(safe)}/${max}</span>
+      </div>`;
+}
+
+let fleetHealthRetryTimer = null;
+let fleetHealthRetryCount = 0;
+
+function scheduleFleetHealthRetry() {
+  if (fleetHealthRetryTimer || fleetHealthRetryCount >= 2) return;
+  if (!state.session) return;
+  fleetHealthRetryTimer = setTimeout(async () => {
+    fleetHealthRetryTimer = null;
+    fleetHealthRetryCount += 1;
+    try {
+      const hs = await fetchFleetHealthScore(state.session.siteId);
+      if (hs) {
+        state.fleetHealth = hs;
+        state.dataErrors.health = false;
+      }
+    } catch (error) {
+      console.warn('Fleet health retry failed:', error);
+      state.dataErrors.health = true;
+    }
+    renderFleetHealthScore();
+    renderHomepageOverview(state);
+    if (!state.fleetHealth) scheduleFleetHealthRetry();
+  }, 2500);
+}
+
 function renderFleetHealthScore() {
   const container = elements.fleetHealthScore;
   if (!container) return;
 
   const hs = Array.isArray(state.fleetHealth) ? state.fleetHealth[0] : state.fleetHealth;
-  if (!hs || Number(hs.health_score) === null || Number(hs.health_score) === undefined) {
-    container.innerHTML = '<div class="health-score-empty"><p class="hint">Fleet health data being computed. Check back after more inspection data is collected.</p></div>';
+  const rawScore = hs && hs.health_score !== null && hs.health_score !== undefined && hs.health_score !== ''
+    ? Number(hs.health_score)
+    : null;
+  const scoreValue = Number.isFinite(rawScore) ? rawScore : null;
+
+  // The health view resolves after the first paint. Never leave the panel
+  // destroyed: rebuilding the full markup here means a later successful fetch
+  // can recover even if the empty state rendered first.
+  if (scoreValue === null) {
+    let message = 'Loading fleet health…';
+    if (hs) {
+      message = 'Fleet health data being computed. Check back after more inspection data is collected.';
+    } else if (state.dataErrors && state.dataErrors.health) {
+      message = 'Fleet health could not be loaded. Retrying automatically…';
+      scheduleFleetHealthRetry();
+    }
+    container.innerHTML = `<div class="health-score-empty"><p class="hint">${message}</p></div>`;
+    elements.fleetHealthGauge = null;
+    elements.fleetHealthBreakdown = null;
     return;
   }
 
-  const score = Math.round(Number(hs.health_score));
-  const gaugeEl = elements.fleetHealthGauge;
-  if (gaugeEl) {
-    const color = score >= 70 ? 'var(--ok)' : score >= 40 ? 'var(--warn)' : 'var(--danger)';
-    gaugeEl.style.setProperty('--health-pct', Math.min(score, 100) + '%');
-    gaugeEl.style.setProperty('--health-color', color);
-    gaugeEl.querySelector('.health-score-value').textContent = score;
-    gaugeEl.querySelector('.health-score-label').textContent = score >= 70 ? 'Good' : score >= 40 ? 'Fair' : 'Critical';
-  }
+  const score = Math.round(scoreValue);
+  const color = score >= 70 ? 'var(--ok)' : score >= 40 ? 'var(--warn)' : 'var(--danger)';
+  const label = score >= 70 ? 'Good' : score >= 40 ? 'Fair' : 'Critical';
 
-  const breakdownEl = elements.fleetHealthBreakdown;
-  if (breakdownEl) {
-    breakdownEl.innerHTML = `
-      <div class="health-sub">
-        <span class="health-sub-label">Pressure Compliance</span>
-        <span class="health-sub-bar"><span style="width:${Math.min(hs.pressure_compliance_score / 30 * 100, 100)}%" class="bar-fill ok"></span></span>
-        <span class="health-sub-value">${Math.round(hs.pressure_compliance_score)}/30</span>
+  container.innerHTML = `
+    <div class="health-gauge-wrap">
+      <div id="fleetHealthGauge" class="health-gauge" style="--health-pct:${Math.min(score, 100)}%;--health-color:${color}">
+        <div class="health-gauge-inner">
+          <div>
+            <div class="health-score-value">${score}</div>
+            <div class="health-score-label">${label}</div>
+          </div>
+        </div>
       </div>
-      <div class="health-sub">
-        <span class="health-sub-label">Life Remaining</span>
-        <span class="health-sub-bar"><span style="width:${Math.min(hs.life_remaining_score / 25 * 100, 100)}%" class="bar-fill info"></span></span>
-        <span class="health-sub-value">${Math.round(hs.life_remaining_score)}/25</span>
-      </div>
-      <div class="health-sub">
-        <span class="health-sub-label">Inspection Recency</span>
-        <span class="health-sub-bar"><span style="width:${Math.min(hs.inspection_recency_score / 20 * 100, 100)}%" class="bar-fill ok"></span></span>
-        <span class="health-sub-value">${Math.round(hs.inspection_recency_score)}/20</span>
-      </div>
-      <div class="health-sub">
-        <span class="health-sub-label">Leakage Loss</span>
-        <span class="health-sub-bar"><span style="width:${Math.min(hs.leakage_loss_score / 15 * 100, 100)}%" class="bar-fill warn"></span></span>
-        <span class="health-sub-value">${Math.round(hs.leakage_loss_score)}/15</span>
-      </div>
-      <div class="health-sub">
-        <span class="health-sub-label">Defect Rate</span>
-        <span class="health-sub-bar"><span style="width:${Math.min(hs.defect_rate_score / 10 * 100, 100)}%" class="bar-fill info"></span></span>
-        <span class="health-sub-value">${Math.round(hs.defect_rate_score)}/10</span>
-      </div>
-    `;
-  }
+    </div>
+    <div id="fleetHealthBreakdown" class="health-breakdown">
+      ${healthSubRow('Pressure Compliance', hs.pressure_compliance_score, 30, 'ok')}
+      ${healthSubRow('Life Remaining', hs.life_remaining_score, 25, 'info')}
+      ${healthSubRow('Inspection Recency', hs.inspection_recency_score, 20, 'ok')}
+      ${healthSubRow('Leakage Loss', hs.leakage_loss_score, 15, 'warn')}
+      ${healthSubRow('Defect Rate', hs.defect_rate_score, 10, 'info')}
+    </div>
+  `;
+
+  elements.fleetHealthGauge = container.querySelector('#fleetHealthGauge');
+  elements.fleetHealthBreakdown = container.querySelector('#fleetHealthBreakdown');
+  fleetHealthRetryCount = 0;
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -4693,6 +4739,12 @@ function switchTab(tab) {
   const requested = String(tab || '').trim().toLowerCase();
   const safeTab = isTabAvailable(requested) ? requested : firstAvailableTab();
   state.activeTab = safeTab;
+
+  // A shared link can open Analytics before the health view has resolved.
+  // Render the panel again once the data arrives; never leave it on "loading".
+  if (safeTab === 'analytics' && !state.fleetHealth) {
+    scheduleFleetHealthRetry();
+  }
 
   if (window.location.hash !== `#${safeTab}`) {
     window.location.hash = safeTab;
