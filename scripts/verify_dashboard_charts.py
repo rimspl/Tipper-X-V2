@@ -47,6 +47,13 @@ async def main():
         await page.screenshot(path=OUT + "/01_dashboard_kpis.png")
         await page.click('.tab-btn[data-tab="analytics"]')
         await page.wait_for_timeout(6000)
+        try:
+            await page.wait_for_function(
+                "() => window.Chart && Chart.getChart && Chart.getChart('chartRubberPotential')",
+                timeout=120000)
+        except PWTimeout:
+            pass
+        await page.wait_for_timeout(2000)
         data = await page.evaluate(
             """() => {
               const ids = ['chartTyreLifeRunning','chartTyreLifeForecast','chartPressureWear','chartTyreLifeScrap','pressureFuelCostChart','chartRubberPotential','chartRubberMonthly'];
