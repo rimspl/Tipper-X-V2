@@ -912,7 +912,7 @@ async function fetchSiteTyreOwnership(supabase, siteId) {
 async function fetchLifecycleRunsByTyre(supabase, siteId, tyres) {
   const runsByTyre = new Map();
   const tyreIds = (tyres || []).map((t) => t.id).filter(Boolean);
-  if (tyreIds.length === 0) return runsByTyre;
+  if (tyreIds.length === 0) return { runsByTyre, currentRunLifeByTyre: new Map() };
 
   const vehicleRows = await fetchPagedRows(
     supabase, 'vehicles', 'id,vehicle_no',
@@ -969,7 +969,51 @@ async function fetchLifecycleRunsByTyre(supabase, siteId, tyres) {
       tyre_status: tyre.status || 'Unknown'
     });
   }
-  return runsByTyre;
+  // Distance run in the tyre's current (open) run: span of valid odometer
+  // readings recorded on its current vehicle. total_life_run only sums
+  // completed removals, so a mounted tyre with no prior runs reads 0 there
+  // even though it has clearly been running. Fitment-date based distance is
+  // NOT used: this fleet's FITMENT rows are dated after the inspection
+  // series they precede, which would zero out most tyres. Readings from a
+  // prior run on the same vehicle are excluded only when a genuine
+  // refitment follows a removal on that vehicle (same-day fit/removal
+  // artifact pairs in the seed data must not truncate the span).
+  const currentRunLifeByTyre = new Map();
+  const actsByTyre = new Map();
+  for (const act of activities) {
+    if (!actsByTyre.has(act.tyre_id)) actsByTyre.set(act.tyre_id, []);
+    actsByTyre.get(act.tyre_id).push(act);
+  }
+  for (const tyre of tyres || []) {
+    const vehicleId = tyre.current_vehicle_id;
+    if (!vehicleId) continue;
+    const list = actsByTyre.get(tyre.id) || [];
+    const fitmentDates = list
+      .filter((a) => a.activity_type === 'FITMENT' && a.vehicle_id === vehicleId)
+      .map((a) => a.activity_date || '');
+    let lastRemovalDate = '';
+    for (const act of list) {
+      if (act.activity_type !== 'REMOVAL' || act.vehicle_id !== vehicleId) continue;
+      const removalDate = act.activity_date || '';
+      const hasRefitAfter = fitmentDates.some((d) => d > removalDate);
+      if (hasRefitAfter && removalDate > lastRemovalDate) lastRemovalDate = removalDate;
+    }
+    let minMeter = null;
+    let maxMeter = null;
+    for (const act of list) {
+      if (act.vehicle_id !== vehicleId) continue;
+      if (lastRemovalDate && !(act.activity_date > lastRemovalDate)) continue;
+      const meter = numberOrNull(act.meter_reading);
+      if (meter === null || meter <= 0 || meter > 1000000) continue;
+      if (minMeter === null || meter < minMeter) minMeter = meter;
+      if (maxMeter === null || meter > maxMeter) maxMeter = meter;
+    }
+    if (minMeter !== null && maxMeter !== null && maxMeter > minMeter) {
+      currentRunLifeByTyre.set(tyre.id, maxMeter - minMeter);
+    }
+  }
+
+  return { runsByTyre, currentRunLifeByTyre };
 }
 
 async function fetchFastManagerDataset({ supabase, siteId, email }) {
@@ -1017,13 +1061,16 @@ async function fetchFastManagerDataset({ supabase, siteId, email }) {
         const own = ownership.get(tyre.id);
         if (!own) continue;
         tyre.is_mounted = !!own.current_vehicle_id;
+        tyre.current_vehicle_id = own.current_vehicle_id || null;
         const st = String(own.status || '').toLowerCase();
         if (st === 'scrapped' || st === 'removed' || st === 'retired') tyre.status = own.status;
       }
-      const lifecycleByTyre = await fetchLifecycleRunsByTyre(client, siteId, mappedTyres);
+      const { runsByTyre: lifecycleByTyre, currentRunLifeByTyre } = await fetchLifecycleRunsByTyre(client, siteId, mappedTyres);
       for (const tyre of mappedTyres) {
         const runs = lifecycleByTyre.get(tyre.id);
         if (runs && runs.length > 0) tyre.lifecycle_runs = runs;
+        const currentRunLife = currentRunLifeByTyre.get(tyre.id);
+        if (currentRunLife > 0) tyre.current_run_life = currentRunLife;
       }
     }
   } catch (error) {

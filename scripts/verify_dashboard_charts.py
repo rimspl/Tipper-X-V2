@@ -49,7 +49,7 @@ async def main():
         await page.wait_for_timeout(6000)
         data = await page.evaluate(
             """() => {
-              const ids = ['chartTyreLifeRunning','chartTyreLifeForecast','chartPressureWear','chartTyreLifeScrap','pressureFuelCostChart'];
+              const ids = ['chartTyreLifeRunning','chartTyreLifeForecast','chartPressureWear','chartTyreLifeScrap','pressureFuelCostChart','chartRubberPotential','chartRubberMonthly'];
               const out = {};
               for (const id of ids) {
                 const c = window.Chart && Chart.getChart ? Chart.getChart(id) : null;

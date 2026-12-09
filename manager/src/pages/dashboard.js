@@ -2184,7 +2184,13 @@ function getRunningTyrePerformanceRows() {
       : treadLeftPct <= 50 ? 'Watch'
       : 'Healthy';
 
-    const actualLife = Number(tyreRecord.total_life_run || 0);
+    // total_life_run sums completed removals only; a running tyre's distance
+    // in its current open run lives in current_run_life (odometer span on
+    // its current vehicle, attached in data-service). Without it every
+    // mounted tyre reads 0 km and kmPerMm collapses to 0.
+    const completedLife = Number(tyreRecord.total_life_run || 0);
+    const currentRunLife = Number(tyreRecord.current_run_life || 0);
+    const actualLife = completedLife + (currentRunLife > 0 ? currentRunLife : 0);
     const targetLife = Math.max(1, Number(state.targets.targetTyreLife || 0));
     const rubberConsumed = hasTread ? Math.max(0, originalRtd - currentRtd) : null;
     const kmPerMm = Number.isFinite(rubberConsumed) && rubberConsumed > 0 ? actualLife / rubberConsumed : 0;
@@ -2196,6 +2202,7 @@ function getRunningTyrePerformanceRows() {
       tyreNo: tyreRecord.tyre_no,
       brand: tyreRecord.make || 'Unknown',
       actualLife,
+      currentRunLife,
       targetLife,
       lifePct: (actualLife / targetLife) * 100,
       rubberConsumed,
@@ -2324,8 +2331,14 @@ function getRubberMonthlyRows() {
 }
 
 function getRubberPotentialDataset() {
-  const points = getRunningTyrePerformanceRows()
-    .filter((row) => Number.isFinite(row.rubberConsumed) && row.rubberConsumed > 0)
+  const runningRows = getRunningTyrePerformanceRows()
+    .filter((row) => Number.isFinite(row.rubberConsumed) && row.rubberConsumed > 0);
+  // A usable wear rate needs both rubber consumed and distance run. Tyres
+  // with rubber wear but no recorded distance (kmPerMm = 0) cannot be
+  // benchmarked: plotting them at x = 0 puts them permanently above any
+  // threshold line and drags the best-cluster average to 0 when included.
+  const points = runningRows
+    .filter((row) => row.actualLife > 0 && row.kmPerMm > 0)
     .map((row) => ({
       tyre_no: row.tyreNo,
       brand: row.brand,
@@ -2335,10 +2348,10 @@ function getRubberPotentialDataset() {
     }));
 
   if (points.length === 0) {
-    return { points: [], thresholdLine: [] };
+    return { points: [], thresholdLine: [], thresholdKmPerMm: 0, excludedCount: runningRows.length };
   }
 
-  const sortedPerformance = points.map((row) => row.kmPerMm).filter(Number.isFinite).sort((a, b) => b - a);
+  const sortedPerformance = points.map((row) => row.kmPerMm).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => b - a);
   const topCount = Math.max(1, Math.ceil(sortedPerformance.length * 0.1));
   const thresholdKmPerMm = avg(sortedPerformance.slice(0, topCount));
   const maxX = Math.max(...points.map((row) => row.x), 1);
@@ -2357,7 +2370,7 @@ function getRubberPotentialDataset() {
     { x: maxX, y: thresholdKmPerMm > 0 ? maxX / thresholdKmPerMm : 0 }
   ];
 
-  return { points: classifiedPoints, thresholdLine, thresholdKmPerMm };
+  return { points: classifiedPoints, thresholdLine, thresholdKmPerMm, excludedCount: runningRows.length - points.length };
 }
 
 function getBrandScrapRows() {
@@ -2759,7 +2772,7 @@ function renderRubberMonthlyChart() {
 function renderRubberPotentialChart() {
   const result = getRubberPotentialDataset();
   if (!result.points.length) {
-    showMissingChart('chartRubberPotential', 'No active tyres with usable RTD and life data are available.');
+    showMissingChart('chartRubberPotential', 'No running tyres with both a recorded distance run and recorded rubber wear are available yet.');
     return;
   }
 
@@ -2794,7 +2807,7 @@ function renderRubberPotentialChart() {
       ]
     },
     options: {
-      ...baseChartOptions({ yTitle: 'Rubber Consumed (mm)', xTitle: 'Distance Run (Actual Life in KM/HMR)' }),
+      ...baseChartOptions({ yTitle: 'Rubber Consumed (mm)', xTitle: 'Distance Run — Actual Life (km)' }),
       plugins: {
         legend: {
           position: 'top'
@@ -2809,6 +2822,10 @@ function renderRubberPotentialChart() {
               return [
                 `Tyre: ${point.tyre_no}`,
                 `Brand: ${point.brand}`,
+                `Distance Run: ${formatNumber(point.x)} km`,
+                `Rubber Consumed: ${formatNumber(point.y)} mm`,
+                `Wear Rate: ${Number.isFinite(point.kmPerMm) ? formatNumber(point.kmPerMm) : '-'} km/mm`,
+                `Benchmark Wear Rate: ${Number.isFinite(result.thresholdKmPerMm) ? formatNumber(result.thresholdKmPerMm) : '-'} km/mm`,
                 `Threshold Rubber @ same distance: ${thresholdValue} mm`,
                 `Difference (Actual - Threshold): ${deltaValue} mm`,
                 `Status: ${point.health === 'at_or_better' ? 'At/Better Than Threshold' : 'Above Threshold Consumption'}`
