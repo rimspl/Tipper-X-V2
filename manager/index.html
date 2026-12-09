@@ -545,7 +545,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Scrap Life</h3>
-                  <p class="chart-note">Grouped by month of removal with above-target vs below-target outcome split. Counts are shown inside the bars; the label above each bar is the total removed that month.</p>
+                  <p class="chart-note">Completed runs by removal month, split at the 45,000 km target. Grey bars are removals with no recorded life and are not counted as below target. One run = one fitment-to-removal cycle.</p>
                 </div>
               </div>
               <canvas id="chartTyreLifeScrap"></canvas>
@@ -554,7 +554,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Running Tyres with Current Status</h3>
-                  <p class="chart-note">Target-life brackets split into good wear rate and fast wear rate using current RTD vs expected wear pace. Numbers inside the bars are tyre counts; the label above each bar is the total active tyres in that bracket.</p>
+                  <p class="chart-note">Remaining tread on mounted tyres: Critical under 25%, Watch 25–50%, Healthy over 50%. Counts are tyres. This site has no recorded distance since fitment, so tread is the honest measure.</p>
                 </div>
               </div>
               <canvas id="chartTyreLifeRunning"></canvas>
@@ -563,7 +563,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Tyre Requirement Forecast</h3>
-                  <p class="chart-note">Projected number of tyres expected to reach target life in upcoming months based on current life achieved and site daily KM.</p>
+                  <p class="chart-note">Projected from remaining tread and the site daily KM (250 km/day), starting at the last recorded inspection. Each bar is one month.</p>
                 </div>
               </div>
               <canvas id="chartTyreLifeForecast"></canvas>
@@ -746,7 +746,7 @@
               <div class="analytics-card-head">
                 <div>
                   <h3>Range Based on Wear of Tyre</h3>
-                  <p class="chart-note">Average PSI drop per day grouped by wear brackets to highlight ageing tyres needing attention.</p>
+                  <p class="chart-note">Average PSI drop per day on mounted tyres, grouped by tread wear. Only real PSI readings are used; zero placeholders are excluded.</p>
                 </div>
               </div>
               <canvas id="chartPressureWear"></canvas>
@@ -836,7 +836,7 @@
         <article class="analytics-block accent-danger" data-report="pressureFuelCost" id="blockPressureFuelCost">
           <div class="analytics-head">
             <div>
-              <h3>Pressure vs Fuel Cost</h3>
+              <h3>Target vs Actual Fuel Cost</h3>
               <p class="analytics-note">Monthly comparison of target fuel cost vs actual fuel cost. Target cost uses the same ₹/L price every month; it moves only because the distance driven changes. Hover a month to see km, litres and actual km/L.</p>
             </div>
           </div>

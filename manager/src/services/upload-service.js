@@ -208,6 +208,19 @@ export async function uploadTyreData(rows, siteId) {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client not available');
 
+  const serialNos = [...new Set((rows || []).map(r => String(r.tyre_no || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean))];
+  if (serialNos.length > 0) {
+    const { data: existing, error: lookupError } = await supabase
+      .from('tyres')
+      .select('tyre_no, site_id')
+      .in('tyre_no', serialNos);
+    if (lookupError) throw new Error(`Tyre lookup failed: ${lookupError.message}`);
+    const foreign = (existing || []).find(t => t.site_id && t.site_id !== siteId);
+    if (foreign) {
+      throw new Error(`Tyre ${foreign.tyre_no} already belongs to another site. Move it explicitly; uploads cannot reassign ownership.`);
+    }
+  }
+
   const normalized = rows.map(r => ({
     site_id: siteId,
     tyre_no: String(r.tyre_no || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''),
@@ -231,33 +244,59 @@ export async function uploadActivityData(rows, siteId) {
   if (!supabase) throw new Error('Supabase client not available');
 
   const vehicles = await supabase.from('vehicles').select('id, vehicle_no').eq('site_id', siteId);
-  const tyres = await supabase.from('tyres').select('id, tyre_no');
+  const tyres = await supabase.from('tyres').select('id, tyre_no').eq('site_id', siteId);
 
   const vehicleMap = {};
   (vehicles.data || []).forEach(v => { vehicleMap[v.vehicle_no?.toUpperCase()] = v.id; });
   const tyreMap = {};
   (tyres.data || []).forEach(t => { tyreMap[t.tyre_no?.toUpperCase()] = t.id; });
 
-  const normalized = rows.map(r => {
+  const numberOrNull = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const ALLOWED_TYPES = new Set(['FITMENT', 'INSPECTION', 'PRESSURE_CHECK', 'REMOVAL']);
+
+  const normalized = [];
+  let skipped = 0;
+  for (const r of rows) {
     const vehicleNo = String(r.vehicle_no || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
     const tyreNo = String(r.tyre_no || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const activityType = (r.activity_type || 'INSPECTION').toUpperCase();
+    const activityDate = r.activity_date || new Date().toISOString().split('T')[0];
+    const meterReading = numberOrNull(r.meter_reading);
+    const rtd1 = numberOrNull(r.rtd1);
+    const rtd2 = numberOrNull(r.rtd2);
+    const psiFound = numberOrNull(r.psi_found);
+    const psiCorrected = numberOrNull(r.psi_corrected);
+    const lifeAchieved = numberOrNull(r.life_achieved);
 
-    return {
-      activity_date: r.activity_date || new Date().toISOString().split('T')[0],
+    const validDate = !Number.isNaN(new Date(activityDate).getTime());
+    const validMeter = meterReading === null || (meterReading >= 0 && meterReading <= 1000000);
+    const validRtd = (v) => v === null || (v >= 0 && v <= 100);
+    const validPsi = (v) => v === null || (v >= 0 && v <= 200);
+    if (!validDate || !validMeter || !validRtd(rtd1) || !validRtd(rtd2) || !validPsi(psiFound) || !validPsi(psiCorrected) || !ALLOWED_TYPES.has(activityType)) {
+      skipped += 1;
+      continue;
+    }
+
+    normalized.push({
+      activity_date: activityDate,
       tyre_id: tyreMap[tyreNo] || null,
       vehicle_id: vehicleMap[vehicleNo] || null,
-      activity_type: (r.activity_type || 'INSPECTION').toUpperCase(),
+      activity_type: activityType,
       position: r.position || null,
-      meter_reading: Number(r.meter_reading || 0),
-      rtd1: Number(r.rtd1 || 0),
-      rtd2: Number(r.rtd2 || 0),
-      psi_found: Number(r.psi_found || 0),
-      psi_corrected: Number(r.psi_corrected || 0),
-      life_achieved_in_this_run: Number(r.life_achieved || 0),
+      meter_reading: meterReading,
+      rtd1,
+      rtd2,
+      psi_found: psiFound,
+      psi_corrected: psiCorrected,
+      life_achieved_in_this_run: lifeAchieved,
       removal_reason: r.removal_reason || null,
       remarks: r.remarks || null
-    };
-  });
+    });
+  }
 
     const BATCH_SIZE = 500;
   let inserted = 0;
@@ -270,7 +309,7 @@ export async function uploadActivityData(rows, siteId) {
     inserted += batch.length;
   }
 
-  return { count: inserted, table: 'tyre_activity_log' };
+  return { count: inserted, skipped, table: 'tyre_activity_log' };
 }
 
 export async function uploadFuelData(rows, siteId) {

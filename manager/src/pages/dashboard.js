@@ -666,27 +666,13 @@ function applyManagerDataset(dataset) {
       current_rtd2: last?.rtd2Rem !== '-' ? last.rtd2Rem : last?.rtd2Fit
     };
   });
-  const excelMap = new Map(excelTyreRecords.map((r) => [normalize(r.tyre_no), r]));
-  const datasetMap = new Map();
-  for (const r of dataset.tyreRecords || []) {
-    const norm = normalize(r.tyre_no);
-    if (norm && norm !== '-') datasetMap.set(norm, r);
-  }
-
-  // The database view is authoritative. The bundled Excel cards are only a
-  // fallback for tyres the view does not know about — they have no removal
-  // date or reason, so letting them override a DB row blanks the scrap charts.
-  const merged = excelTyreRecords.map((excelRow) => {
-    const dbRow = datasetMap.get(normalize(excelRow.tyre_no));
-    return dbRow ? { ...excelRow, ...dbRow } : excelRow;
+  // DB is authoritative. Bundled Excel cards are only an offline fallback and
+  // must never add population to the charts.
+  const dbRows = (dataset.tyreRecords || []).filter((r) => {
+    const n = normalize(r.tyre_no);
+    return n && n !== '-';
   });
-  for (const r of dataset.tyreRecords || []) {
-    const norm = normalize(r.tyre_no);
-    if (!norm || norm === '-' || excelMap.has(norm)) continue;
-    merged.push(r);
-  }
-  merged.sort((a, b) => String(a.tyre_no || '').localeCompare(String(b.tyre_no || '')));
-  state.tyreRecords = merged.length > 0 ? merged : excelTyreRecords;
+  state.tyreRecords = dbRows.length > 0 ? dbRows : excelTyreRecords;
   state.inspectionRecords = dataset.inspectionRecords || [];
   state.pressureEvents = dataset.pressureEvents || [];
   state.analytics = buildAnalyticsSnapshot({
@@ -2133,7 +2119,11 @@ function resolveLifeBracket(value) {
 
 function resolveCurrentRtd(tyreRecord) {
   if (!tyreRecord) return null;
-  const values = [Number(tyreRecord.current_rtd1), Number(tyreRecord.current_rtd2)].filter(Number.isFinite);
+  const raw = [tyreRecord.current_rtd1, tyreRecord.current_rtd2];
+  const values = raw
+    .filter((v) => v !== null && v !== undefined && v !== '' && v !== '-')
+    .map((v) => Number(v))
+    .filter((n) => Number.isFinite(n));
   if (values.length === 0) return null;
   return avg(values);
 }
@@ -2175,59 +2165,54 @@ function getRubberDataRows() {
 }
 
 function getRunningTyrePerformanceRows() {
-  const runningTyres = new Map();
-  (state.tyreRecords || []).forEach((row) => {
-    const tyreNo = normalize(row.tyre_no);
-    if (!tyreNo || normalize(row.status) !== 'RUNNING') return;
-    if (!runningTyres.has(tyreNo)) {
-      runningTyres.set(tyreNo, row);
-    }
-  });
+  const rows = [];
+  const seen = new Set();
 
-  return Array.from(runningTyres.values())
-    .map((tyreRecord) => {
-      const currentRtd = resolveCurrentRtd(tyreRecord);
-      const originalRtd = resolveOriginalRtd(tyreRecord);
-      const actualLife = Number(tyreRecord.total_life_run || 0);
-      const targetLife = Math.max(1, Number(state.targets.targetTyreLife || 0));
-      const lifePct = (actualLife / targetLife) * 100;
-      const rubberConsumed = Number.isFinite(originalRtd) && Number.isFinite(currentRtd)
-        ? Math.max(0, originalRtd - currentRtd)
-        : null;
-      const wearPct = Number.isFinite(originalRtd) && originalRtd > 0 && Number.isFinite(currentRtd)
-        ? clamp(((originalRtd - currentRtd) / originalRtd) * 100, 0, 100)
-        : 0;
-      const kmPerMm = Number.isFinite(rubberConsumed) && rubberConsumed > 0
-        ? actualLife / rubberConsumed
-        : 0;
-      const predictedTotalLife = Number.isFinite(rubberConsumed) && rubberConsumed > 0 && Number.isFinite(originalRtd)
-        ? (actualLife / rubberConsumed) * originalRtd
-        : null;
-      const expectedRemainingPct = Math.max(0, 1 - (lifePct / 100));
-      const actualRemainingPct = Number.isFinite(originalRtd) && originalRtd > 0 && Number.isFinite(currentRtd)
-        ? clamp(currentRtd / originalRtd, 0, 1)
-        : 0;
-      const goodWear = actualRemainingPct >= (expectedRemainingPct * 0.9);
-      const hasWearSignal = Number.isFinite(originalRtd) && originalRtd > 0 && Number.isFinite(currentRtd);
-      const isOnTrack = Number.isFinite(predictedTotalLife)
-        ? predictedTotalLife >= targetLife
-        : (hasWearSignal ? goodWear : false);
+  for (const tyreRecord of state.tyreRecords || []) {
+    const tyreNo = normalize(tyreRecord.tyre_no);
+    if (!tyreNo || tyreNo === '-' || seen.has(tyreNo)) continue;
+    if (normalize(tyreRecord.status) !== 'RUNNING') continue;
+    if (tyreRecord.is_mounted === false) continue;
 
-      return {
-        tyreNo: tyreRecord.tyre_no,
-        brand: tyreRecord.make || 'Unknown',
-        actualLife,
-        targetLife,
-        lifePct,
-        rubberConsumed,
-        kmPerMm,
-        predictedTotalLife,
-        isOnTrack,
-        goodWear,
-        wearPct
-      };
-    })
-    .filter((row) => Number.isFinite(row.actualLife) && row.actualLife > 0 && (Number.isFinite(row.predictedTotalLife) || Number.isFinite(row.rubberConsumed)));
+    const originalRtd = resolveOriginalRtd(tyreRecord);
+    const currentRtd = resolveCurrentRtd(tyreRecord);
+    const hasTread = Number.isFinite(originalRtd) && originalRtd > 0 && Number.isFinite(currentRtd);
+    const treadLeftPct = hasTread ? clamp((currentRtd / originalRtd) * 100, 0, 100) : null;
+    const wearPct = hasTread ? 100 - treadLeftPct : null;
+    const treadStatus = !hasTread ? 'No reading'
+      : treadLeftPct < 25 ? 'Critical'
+      : treadLeftPct <= 50 ? 'Watch'
+      : 'Healthy';
+
+    const actualLife = Number(tyreRecord.total_life_run || 0);
+    const targetLife = Math.max(1, Number(state.targets.targetTyreLife || 0));
+    const rubberConsumed = hasTread ? Math.max(0, originalRtd - currentRtd) : null;
+    const kmPerMm = Number.isFinite(rubberConsumed) && rubberConsumed > 0 ? actualLife / rubberConsumed : 0;
+    const predictedTotalLife = Number.isFinite(rubberConsumed) && rubberConsumed > 0 && Number.isFinite(originalRtd)
+      ? (actualLife / rubberConsumed) * originalRtd
+      : null;
+
+    rows.push({
+      tyreNo: tyreRecord.tyre_no,
+      brand: tyreRecord.make || 'Unknown',
+      actualLife,
+      targetLife,
+      lifePct: (actualLife / targetLife) * 100,
+      rubberConsumed,
+      kmPerMm,
+      predictedTotalLife,
+      isOnTrack: treadStatus === 'Healthy',
+      goodWear: treadStatus === 'Healthy',
+      wearPct,
+      treadLeftPct,
+      treadStatus,
+      hasTread,
+      currentRtd,
+      originalRtd
+    });
+    seen.add(tyreNo);
+  }
+  return rows;
 }
 
 function getTyreLifeScrapMonthlyRows() {
@@ -2241,11 +2226,14 @@ function getTyreLifeScrapMonthlyRows() {
       if (!date || date === '-') return;
       const monthKey = date.slice(0, 7);
       if (!map.has(monthKey)) {
-        map.set(monthKey, { label: formatMonthLabel(monthKey), total: 0, aboveTarget: 0, belowTarget: 0 });
+        map.set(monthKey, { label: formatMonthLabel(monthKey), total: 0, aboveTarget: 0, belowTarget: 0, notRecorded: 0 });
       }
       const bucket = map.get(monthKey);
       bucket.total += 1;
-      if (Number(row.actual_life || 0) >= Number(row.target_life || 0)) {
+      const life = Number(row.actual_life || 0);
+      if (!(life > 0)) {
+        bucket.notRecorded += 1;
+      } else if (life >= Number(row.target_life || 0)) {
         bucket.aboveTarget += 1;
       } else {
         bucket.belowTarget += 1;
@@ -2256,40 +2244,61 @@ function getTyreLifeScrapMonthlyRows() {
 }
 
 function getRunningStatusBucketRows() {
-  const buckets = createLabeledBuckets(['0-25%', '26-50%', '51-75%', '76-100%', '>100%']);
+  const definitions = [
+    { key: 'Critical', label: 'Critical (<25% tread)', color: 'rgba(239,68,68,0.75)', border: '#ef4444' },
+    { key: 'Watch', label: 'Watch (25-50% tread)', color: 'rgba(245,158,11,0.75)', border: '#f59e0b' },
+    { key: 'Healthy', label: 'Healthy (>50% tread)', color: 'rgba(16,185,129,0.75)', border: '#10b981' },
+    { key: 'No reading', label: 'No tread reading', color: 'rgba(148,163,184,0.70)', border: '#94a3b8' }
+  ];
+  const rows = getRunningTyrePerformanceRows();
+  return definitions.map((d) => ({
+    ...d,
+    count: rows.filter((r) => r.treadStatus === d.key).length,
+    good: 0,
+    fast: 0
+  })).filter((d) => d.count > 0 || d.key !== 'No reading');
+}
 
-  getRunningTyrePerformanceRows().forEach((row) => {
-    const bucket = resolveLifeBracket(row.lifePct);
-    buckets[bucket].good += row.goodWear ? 1 : 0;
-    buckets[bucket].fast += row.goodWear ? 0 : 1;
-  });
+function getSiteDataAnchorDate() {
+  const dates = (state.tyreRecords || [])
+    .map((r) => formatDateOnly(r.last_activity_date || r.latest_inspection_date || r.first_fitment_date))
+    .filter((d) => d && d !== '-')
+    .sort();
+  return dates.length ? dates[dates.length - 1] : toIsoDate(new Date());
+}
 
-  return Object.values(buckets);
+function addDaysIso(iso, days) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + Number(days || 0));
+  return d.toISOString().slice(0, 10);
 }
 
 function getTyreForecastRows() {
   const dailyKm = Math.max(1, Number(state.targets.pressureDailyKm || 250));
   const targetLife = Math.max(1, Number(state.targets.targetTyreLife || 0));
-  const map = new Map();
+  const anchor = getSiteDataAnchorDate();
+  const counts = new Map();
 
-  getRunningTyrePerformanceRows().forEach((row) => {
-    const remainingLife = Math.max(0, targetLife - row.actualLife);
-    const forecastDate = new Date();
-    const maxForecastMonths = 12;
-    const maxForecastDate = new Date();
-    maxForecastDate.setMonth(maxForecastDate.getMonth() + maxForecastMonths);
-    forecastDate.setDate(forecastDate.getDate() + Math.ceil(remainingLife / dailyKm));
-    if (forecastDate > maxForecastDate) {
-      forecastDate.setTime(maxForecastDate.getTime());
-    }
-    const monthKey = toIsoDate(forecastDate).slice(0, 7);
-    if (!map.has(monthKey)) {
-      map.set(monthKey, { label: formatMonthLabel(monthKey), count: 0 });
-    }
-    map.get(monthKey).count += 1;
-  });
+  for (const row of getRunningTyrePerformanceRows()) {
+    if (!Number.isFinite(row.treadLeftPct)) continue;
+    const remainingKm = targetLife * (row.treadLeftPct / 100);
+    const dueDate = addDaysIso(anchor, Math.ceil(remainingKm / dailyKm));
+    const monthKey = dueDate.slice(0, 7);
+    counts.set(monthKey, (counts.get(monthKey) || 0) + 1);
+  }
 
-  return sortMonthBucketMap(map);
+  const keys = [...counts.keys()].sort();
+  if (!keys.length) return [];
+
+  const out = [];
+  const cursor = new Date(`${anchor.slice(0, 7)}-01T00:00:00Z`);
+  const last = new Date(`${keys[keys.length - 1]}-01T00:00:00Z`);
+  while (cursor <= last) {
+    const key = cursor.toISOString().slice(0, 7);
+    out.push({ label: formatMonthLabel(key), count: counts.get(key) || 0 });
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+  return out;
 }
 
 function getRubberMonthlyRows() {
@@ -2507,19 +2516,23 @@ function getPressureWearRows() {
   const pressureMap = new Map((state.analytics?.sectionPressureTyres || []).map((row) => [normalize(row.tyre_no), row]));
 
   getRunningTyrePerformanceRows().forEach((row) => {
+    if (!Number.isFinite(row.wearPct)) return;
     const pressure = pressureMap.get(normalize(row.tyreNo));
+    const drop = Number(pressure?.estimated_daily_psi_drop);
+    if (!Number.isFinite(drop) || drop <= 0) return;
     const wearPct = row.wearPct;
     const bucketKey = wearPct <= 30 ? '0-30%'
       : wearPct <= 60 ? '31-60%'
       : wearPct <= 80 ? '61-80%'
       : '81-100%';
 
-    buckets[bucketKey].avgPsiDrop += Number(pressure?.estimated_daily_psi_drop || 0);
+    buckets[bucketKey].avgPsiDrop += drop;
     buckets[bucketKey].count += 1;
   });
 
   return Object.values(buckets).map((row) => ({
     label: row.label,
+    count: row.count,
     avgPsiDrop: row.count > 0 ? row.avgPsiDrop / row.count : 0
   }));
 }
@@ -2570,6 +2583,14 @@ function renderTyreLifeScrapChart() {
           borderColor: '#ef4444',
           borderWidth: 1,
           stack: 'status'
+        },
+        {
+          label: 'Life Not Recorded',
+          data: rows.map((row) => row.notRecorded || 0),
+          backgroundColor: 'rgba(148,163,184,0.65)',
+          borderColor: '#94a3b8',
+          borderWidth: 1,
+          stack: 'status'
         }
       ]
     },
@@ -2577,7 +2598,7 @@ function renderTyreLifeScrapChart() {
       ...baseChartOptions({
         stackedX: false,
         stackedY: true,
-        yTitle: 'Number of Tyres Scrapped'
+        yTitle: 'Number of Runs'
       }),
       plugins: {
         legend: { position: 'top' },
@@ -2586,7 +2607,7 @@ function renderTyreLifeScrapChart() {
           totals: true,
           minHeight: 10,
           formatter: (value) => String(Math.round(value)),
-          totalFormatter: (total) => `${Math.round(total)} removed`
+          totalFormatter: (total) => `${Math.round(total)} runs`
         },
         tooltip: {
           callbacks: {
@@ -2597,7 +2618,7 @@ function renderTyreLifeScrapChart() {
             afterBody(context) {
               const row = rows[context[0]?.dataIndex ?? -1];
               if (!row) return '';
-              return `Total removed: ${formatWholeNumber(row.total)}`;
+              return `Total runs: ${formatWholeNumber(row.total)}`;
             }
           }
         }
@@ -2619,47 +2640,38 @@ function renderRunningStatusChart() {
       labels: rows.map((row) => row.label),
       datasets: [
         {
-          label: 'Good Wear Rate',
-          data: rows.map((row) => row.good),
-          backgroundColor: 'rgba(16, 185, 129, 0.75)',
-          borderColor: '#10b981',
-          borderWidth: 1,
-          stack: 'health'
-        },
-        {
-          label: 'Fast Wear Rate',
-          data: rows.map((row) => row.fast),
-          backgroundColor: 'rgba(239, 68, 68, 0.75)',
-          borderColor: '#ef4444',
-          borderWidth: 1,
-          stack: 'health'
+          label: 'Mounted Tyres',
+          data: rows.map((row) => row.count),
+          backgroundColor: rows.map((row) => row.color),
+          borderColor: rows.map((row) => row.border),
+          borderWidth: 1
         }
       ]
     },
     options: {
       ...baseChartOptions({
-        stackedX: true,
-        stackedY: true,
-        yTitle: 'Number of Active Tyres'
+        stackedX: false,
+        stackedY: false,
+        yTitle: 'Number of Mounted Tyres'
       }),
       plugins: {
         legend: { position: 'top' },
         valueLabels: {
           display: true,
-          totals: true,
+          totals: false,
           minHeight: 10,
-          formatter: (value) => String(Math.round(value)),
-          totalFormatter: (total) => `${Math.round(total)} tyres`
+          formatter: (value) => String(Math.round(value))
         },
         tooltip: {
           callbacks: {
-            title(context) {
-              return `Life used: ${context[0]?.label || ''}`;
+            title() {
+              return 'Mounted tyres by remaining tread';
             },
             afterBody(context) {
               const row = rows[context[0]?.dataIndex ?? -1];
               if (!row) return '';
-              return `Total active tyres: ${formatWholeNumber(row.good + row.fast)}`;
+              const total = rows.reduce((sum, r) => sum + r.count, 0);
+              return [`${formatWholeNumber(row.count)} tyres`, `Total mounted: ${formatWholeNumber(total)}`];
             }
           }
         }

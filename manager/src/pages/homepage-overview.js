@@ -349,7 +349,7 @@ function renderInsight(model) {
     detail = 'Add vehicles and fitments to begin tracking fleet health.';
     actionLabel = 'Open tyre records';
     actionHref = reportLink(model, 'tyreRecords', tabHref('analytics'));
-  } else if (model.healthScore !== null && model.healthScore < 50) {
+  } else if (model.healthScore !== null && model.healthScore < 40) {
     severity = 'action';
     chipLabel = 'Action';
     title = 'Fleet health needs attention';
@@ -417,8 +417,8 @@ function renderHealth(model) {
   setText(els.healthValue, String(score));
   setChip(
     els.healthChip,
-    score >= 75 ? 'Healthy' : score >= 50 ? 'Watch' : 'Action',
-    score >= 75 ? 'stable' : score >= 50 ? 'watch' : 'action'
+    score >= 70 ? 'Good' : score >= 40 ? 'Watch' : 'Action',
+    score >= 70 ? 'stable' : score >= 40 ? 'watch' : 'action'
   );
   setText(
     els.healthSupport,
@@ -996,7 +996,7 @@ function setGauge(element, score) {
     return;
   }
   const value = Math.max(0, Math.min(100, score));
-  element.className = `fo-gauge${value >= 75 ? '' : value >= 50 ? ' is-watch' : ' is-action'}`;
+  element.className = `fo-gauge${value >= 70 ? '' : value >= 40 ? ' is-watch' : ' is-action'}`;
   element.style.setProperty('--fo-pct', `${value}%`);
   element.setAttribute('aria-label', `Tyre health score ${value} out of 100`);
 }
